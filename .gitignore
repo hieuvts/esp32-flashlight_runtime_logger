@@ -1,0 +1,35 @@
+# SQLite Database & WAL sidecar files
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Go build binaries & test artifacts
+backend/flashlight-logger
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+go.work
+
+# JavaScript / Frontend (in case you ever add npm/local tools)
+node_modules/
+npm-debug.log*
+.env
+.env.local
+
+# ESP32 Firmware secrets & build artifacts
+firmware/secrets.h
+firmware/.pio/
+firmware/build/
+
+# OS & Editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
