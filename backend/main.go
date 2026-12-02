@@ -35,7 +35,7 @@ var db *sql.DB
 
 func main() {
 	var err error
-	db, err = sql.Open("sqlite", "flashlight.db")
+	db, err = sql.Open("sqlite", "flashlight.db?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func initDB() {
 	}
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
+func writeJSONResponse(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
@@ -129,7 +129,7 @@ func handleListRuns(w http.ResponseWriter, r *http.Request) {
 		}
 		runs = append(runs, run)
 	}
-	writeJSON(w, http.StatusOK, runs)
+	writeJSONResponse(w, http.StatusOK, runs)
 }
 
 // POST /api/runs/start
@@ -160,7 +160,7 @@ func handleStartRun(w http.ResponseWriter, r *http.Request) {
 
 	req.ID, _ = res.LastInsertId()
 	req.StartedAt = now
-	writeJSON(w, http.StatusCreated, req)
+	writeJSONResponse(w, http.StatusCreated, req)
 }
 
 // POST /api/runs/stop
@@ -172,7 +172,7 @@ func handleStopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	affected, _ := res.RowsAffected()
-	writeJSON(w, http.StatusOK, map[string]any{"stopped_runs": affected, "ended_at": now})
+	writeJSONResponse(w, http.StatusOK, map[string]any{"stopped_runs": affected, "ended_at": now})
 }
 
 // POST /api/readings (called by ESP32)
@@ -208,8 +208,8 @@ func handlePostReading(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-
-	writeJSON(w, http.StatusCreated, map[string]any{"status": "ok", "run_id": activeRunID})
+	log.Printf("[Run %d] temp=%v°C", activeRunID, rec.TempC)
+	writeJSONResponse(w, http.StatusCreated, map[string]any{"status": "ok", "run_id": activeRunID})
 }
 
 // GET /api/runs/{id}/data
@@ -254,7 +254,7 @@ func handleGetRunData(w http.ResponseWriter, r *http.Request) {
 		readings = append(readings, rec)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSONResponse(w, http.StatusOK, map[string]any{
 		"run":      run,
 		"readings": readings,
 	})
