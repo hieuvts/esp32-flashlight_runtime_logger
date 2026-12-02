@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -51,6 +52,8 @@ func main() {
 	mux.HandleFunc("POST /api/runs/stop", handleStopRun)
 	mux.HandleFunc("POST /api/readings", handlePostReading)
 	mux.HandleFunc("GET /api/runs/{id}/data", handleGetRunData)
+	mux.HandleFunc("DELETE /api/runs/{id}", handleDeleteRun)
+	mux.HandleFunc("DELETE /api/runs", handleDeleteAllRuns)
 
 	// Serve frontend files from ./static
 	mux.Handle("GET /", http.FileServer(http.Dir("./static")))
@@ -104,6 +107,12 @@ func writeJSONResponse(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 // GET /api/runs
@@ -208,7 +217,11 @@ func handlePostReading(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	log.Printf("[Run %d] temp=%v°C", activeRunID, rec.TempC)
+	tempStr := "null"
+	if rec.TempC != nil {
+		tempStr = fmt.Sprintf("%.2f°C", *rec.TempC)
+	}
+	log.Printf("[Run %d] temp=%s", activeRunID, tempStr)
 	writeJSONResponse(w, http.StatusCreated, map[string]any{"status": "ok", "run_id": activeRunID})
 }
 
@@ -258,4 +271,90 @@ func handleGetRunData(w http.ResponseWriter, r *http.Request) {
 		"run":      run,
 		"readings": readings,
 	})
+}
+
+func handleDeleteRun(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid run id")
+		return
+	}
+
+	tx, err := db.BeginTx(r.Context(), nil)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to start transaction")
+		return
+	}
+	defer tx.Rollback()
+
+	var endedAt sql.NullInt64
+	err = tx.QueryRowContext(r.Context(), `SELECT ended_at FROM runs WHERE id = ?`, id).Scan(&endedAt)
+	if err == sql.ErrNoRows {
+		writeJSONError(w, http.StatusNotFound, "run not found")
+		return
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to check run status")
+		return
+	}
+	if !endedAt.Valid {
+		writeJSONError(w, http.StatusConflict, "cannot delete an active run; stop the run first")
+		return
+	}
+
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM readings WHERE run_id = ?`, id); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to delete run readings")
+		return
+	}
+
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM runs WHERE id = ?`, id); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to delete run")
+		return
+	}
+
+	if err := tx.Commit(); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to commit deletion")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func handleDeleteAllRuns(w http.ResponseWriter, r *http.Request) {
+	tx, err := db.BeginTx(r.Context(), nil)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to start transaction")
+		return
+	}
+	defer tx.Rollback()
+
+	var activeCount int
+	if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM runs WHERE ended_at IS NULL`).Scan(&activeCount); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to check active runs")
+		return
+	}
+	if activeCount > 0 {
+		writeJSONError(w, http.StatusConflict, "cannot delete runs while a run is active; stop the run first")
+		return
+	}
+
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM readings`); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to clear readings")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM runs`); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to clear runs")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM sqlite_sequence WHERE name IN ('readings', 'runs')`); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to reset sequence")
+		return
+	}
+
+	if err := tx.Commit(); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to commit clear")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
