@@ -25,14 +25,28 @@ type Run struct {
 }
 
 type Reading struct {
-	Timestamp int64    `json:"timestamp"`
-	Lux       *float64 `json:"lux"`
-	TempC     *float64 `json:"temp_c"`
-	VoltageV  *float64 `json:"voltage_v"`
-	CurrentMA *float64 `json:"current_ma"`
+	Timestamp   int64    `json:"timestamp"`
+	Lux         *float64 `json:"lux"`
+	TempC       *float64 `json:"temp_c"`
+	VoltageV    *float64 `json:"voltage_v"`
+	CurrentMA   *float64 `json:"current_ma"`
+	CapacityMAh *float64 `json:"capacity_mah"`
+	EnergyMWh   *float64 `json:"energy_mwh"`
 }
 
 var db *sql.DB
+
+func logf(format string, args ...any) {
+	ts := time.Now().Format("2006/01/02 15:04:05.000")
+	fmt.Printf("%s %s\n", ts, fmt.Sprintf(format, args...))
+}
+
+func fmtOpt(val *float64, format string) string {
+	if val == nil {
+		return "null"
+	}
+	return fmt.Sprintf(format, *val)
+}
 
 func main() {
 	var err error
@@ -58,15 +72,9 @@ func main() {
 	// Serve frontend files from ./static
 	mux.Handle("GET /", http.FileServer(http.Dir("./static")))
 
-	log.Println("Server listening on http://0.0.0.0:8080")
+	logf("Server listening on http://0.0.0.0:8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))
 }
-
-// Store raw sensor values (lux, temp_c, voltage_v, current_ma) with a Unix timestamp
-
-// Add one composite index on (run_id, timestamp) so Chart.js loads multi-day 
-// runs instantly without scanning the whole database.
-
 
 func initDB() {
 	schema := `
@@ -93,6 +101,8 @@ func initDB() {
 		temp_c REAL,
 		voltage_v REAL,
 		current_ma REAL,
+		capacity_mah REAL,
+		energy_mwh REAL,
 		FOREIGN KEY (run_id) REFERENCES runs(id) ON DELETE CASCADE
 	);
 
@@ -101,6 +111,37 @@ func initDB() {
 	if _, err := db.Exec(schema); err != nil {
 		log.Fatalf("Failed to initialize DB: %v", err)
 	}
+
+	// Safely migrate existing flashlight.db tables that predate capacity/energy columns
+	ensureColumn("readings", "capacity_mah", "REAL")
+	ensureColumn("readings", "energy_mwh", "REAL")
+}
+
+func ensureColumn(table, column, colType string) {
+	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		log.Fatalf("Failed to inspect table %s: %v", table, err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dfltValue sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &pk); err != nil {
+			log.Fatalf("Failed to scan table_info for %s: %v", table, err)
+		}
+		if name == column {
+			return
+		}
+	}
+
+	if _, err := db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, colType)); err != nil {
+		log.Fatalf("Failed to add column %s.%s: %v", table, column, err)
+	}
+	logf("[DB] Migrated table %s: added column %s", table, column)
 }
 
 func writeJSONResponse(w http.ResponseWriter, status int, v any) {
@@ -169,6 +210,7 @@ func handleStartRun(w http.ResponseWriter, r *http.Request) {
 
 	req.ID, _ = res.LastInsertId()
 	req.StartedAt = now
+	logf("[Run %d] Started: %s (%s / %s)", req.ID, req.Name, req.Flashlight, req.ModeLabel)
 	writeJSONResponse(w, http.StatusCreated, req)
 }
 
@@ -181,6 +223,7 @@ func handleStopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	affected, _ := res.RowsAffected()
+	logf("[Run] Stopped %d active run(s)", affected)
 	writeJSONResponse(w, http.StatusOK, map[string]any{"stopped_runs": affected, "ended_at": now})
 }
 
@@ -209,19 +252,25 @@ func handlePostReading(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, err = db.Exec(`
-		INSERT INTO readings (run_id, timestamp, lux, temp_c, voltage_v, current_ma)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		activeRunID, rec.Timestamp, rec.Lux, rec.TempC, rec.VoltageV, rec.CurrentMA,
+		INSERT INTO readings (run_id, timestamp, lux, temp_c, voltage_v, current_ma, capacity_mah, energy_mwh)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		activeRunID, rec.Timestamp, rec.Lux, rec.TempC, rec.VoltageV, rec.CurrentMA, rec.CapacityMAh, rec.EnergyMWh,
 	)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	tempStr := "null"
-	if rec.TempC != nil {
-		tempStr = fmt.Sprintf("%.2f°C", *rec.TempC)
-	}
-	log.Printf("[Run %d] temp=%s", activeRunID, tempStr)
+
+	logf("[Run %d] V: %s | I: %s | Lux: %s | Temp: %s | Cap: %s | Eng: %s",
+		activeRunID,
+		fmtOpt(rec.VoltageV, "%.3fV"),
+		fmtOpt(rec.CurrentMA, "%.2fmA"),
+		fmtOpt(rec.Lux, "%.1flx"),
+		fmtOpt(rec.TempC, "%.2fC"),
+		fmtOpt(rec.CapacityMAh, "%.3fmAh"),
+		fmtOpt(rec.EnergyMWh, "%.3fmWh"),
+	)
+
 	writeJSONResponse(w, http.StatusCreated, map[string]any{"status": "ok", "run_id": activeRunID})
 }
 
@@ -249,7 +298,7 @@ func handleGetRunData(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := db.Query(`
-		SELECT timestamp, lux, temp_c, voltage_v, current_ma
+		SELECT timestamp, lux, temp_c, voltage_v, current_ma, capacity_mah, energy_mwh
 		FROM readings WHERE run_id = ? ORDER BY timestamp ASC`, runID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -260,7 +309,10 @@ func handleGetRunData(w http.ResponseWriter, r *http.Request) {
 	readings := []Reading{}
 	for rows.Next() {
 		var rec Reading
-		if err := rows.Scan(&rec.Timestamp, &rec.Lux, &rec.TempC, &rec.VoltageV, &rec.CurrentMA); err != nil {
+		if err := rows.Scan(
+			&rec.Timestamp, &rec.Lux, &rec.TempC, &rec.VoltageV,
+			&rec.CurrentMA, &rec.CapacityMAh, &rec.EnergyMWh,
+		); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

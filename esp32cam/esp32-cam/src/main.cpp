@@ -1,95 +1,94 @@
 #include <Arduino.h>
-#include <WiFi.h>
-#include <ArduinoOTA.h>
-#include <OneWire.h>
-#include <DallasTemperature.h>
-#include "secrets.h" // Remove this line if using .env + load_env.py
+#include "console_logger.h"
+#include "network_manager.h"
+#include "sensors.h"
+#include "http_service.h"
+#include "status_led.h"
 
-#define ONE_WIRE_BUS 13
-#define LED_RED 33
+#define PIN_FLASH_LED 4
 
-OneWire oneWire(ONE_WIRE_BUS);
-DallasTemperature sensors(&oneWire);
+const unsigned long LOG_INTERVAL_MS = 1000;
+unsigned long lastLogTime = 0;
 
-unsigned long lastRead = 0;
-bool wifiConnected = false;
+void flashReadySignal() {
+  pinMode(PIN_FLASH_LED, OUTPUT);
+  digitalWrite(PIN_FLASH_LED, LOW);
 
-void blinkLed(int count, int durationMs) {
+  Serial.println("[Boot] Signaling ready (flash x2)...");
+
+  digitalWrite(PIN_FLASH_LED, HIGH);
+  delay(120);
+  digitalWrite(PIN_FLASH_LED, LOW);
+  delay(150);
+
+  digitalWrite(PIN_FLASH_LED, HIGH);
+  delay(120);
+  digitalWrite(PIN_FLASH_LED, LOW);
+}
+
+void flashLed(int count, int onMs = 120, int offMs = 150) {
+  pinMode(PIN_FLASH_LED, OUTPUT);
+  digitalWrite(PIN_FLASH_LED, LOW);
+
   for (int i = 0; i < count; i++) {
-    digitalWrite(LED_RED, LOW);   // LED ON
-    delay(durationMs);
-    digitalWrite(LED_RED, HIGH);  // LED OFF
-    delay(durationMs);
+    digitalWrite(PIN_FLASH_LED, HIGH);
+    delay(onMs);
+    digitalWrite(PIN_FLASH_LED, LOW);
+    if (i < count - 1) {
+      delay(offMs);
+    }
   }
 }
 
 void setup() {
-  Serial.begin(115200);
-  pinMode(LED_RED, OUTPUT);
-  digitalWrite(LED_RED, HIGH);
+  ConsoleLogger::init(115200);
+  ConsoleLogger::printBanner();
 
-  sensors.begin();
-  sensors.setResolution(12);
+  StatusLed::init(); // Keep red LED off during boot
 
+  Serial.println("[Boot] Pausing 5s before Wi-Fi initialization...");
+  delay(5000);
 
+  NetworkManager::init();
 
-  WiFi.mode(WIFI_STA);
-  WiFi.disconnect(true);
-  delay(100);
-  WiFi.setTxPower(WIFI_POWER_8_5dBm); // Cuts TX current spikes on CH340 power
+  Serial.println("[Boot] Wi-Fi ready. Pausing 10s before signal...");
+  delay(10000);
 
-  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
-    Serial.printf("\n[WiFi] Disconnect reason: %d\n", info.wifi_sta_disconnected.reason);
-  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  // flashReadySignal();
 
-  Serial.printf("Connecting to [%s] (pass length: %d)", WIFI_SSID, strlen(WIFI_PASS));
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Sensors::init();
+  HttpService::init();
 
-  int tries = 0;
-  while (WiFi.status() != WL_CONNECTED && tries < 20) {
-    delay(500);
-    Serial.print(".");
-    tries++;
-  }
-
-  if (WiFi.status() == WL_CONNECTED) {
-    wifiConnected = true;
-    Serial.println("\nConnected!");
-    Serial.print("IP Address: ");
-    Serial.println(WiFi.localIP());
-
-    ArduinoOTA.setHostname("esp32-cam");
-    ArduinoOTA.onStart([]() { Serial.println("OTA Start"); });
-    ArduinoOTA.onEnd([]() { Serial.println("\nOTA Complete"); });
-    ArduinoOTA.onError([](ota_error_t error) {
-      Serial.printf("OTA Error[%u]\n", error);
-    });
-
-    ArduinoOTA.begin();
-    Serial.println("OTA Ready");
+  if (Sensors::isInaReady()) {
+    Serial.println("[Boot] INA226 OK — signaling ready (flash x2)...");
+    flashLed(2);
   } else {
-    Serial.printf("\nWiFi Failed after 10 tries! Status code: %d\n", WiFi.status());
-    blinkLed(3, 250); // 3 distinct blinks to indicate Wi-Fi failure
+    Serial.println("[Boot] INA226 FAILED — signaling error (flash x5)...");
+    flashLed(5);
   }
+
+  lastLogTime = millis();
+  Serial.println("\n[Boot] Telemetry logging active!\n");
 }
 
 void loop() {
-  if (wifiConnected) {
-    ArduinoOTA.handle();
-  }
+  NetworkManager::update();
+  Sensors::update();
+  HttpService::processQueue();
+  StatusLed::update(); // Non-blocking red LED heartbeat
 
-  // Read temperature every 5 seconds
-  if (millis() - lastRead >= 5000) {
-    lastRead = millis();
-    sensors.requestTemperatures();
-    float tempC = sensors.getTempCByIndex(0);
+  unsigned long now = millis();
+  if (now - lastLogTime >= LOG_INTERVAL_MS) {
+    lastLogTime = now;
 
-    blinkLed(1, 50); // Quick single flash for normal sensor read
+    TelemetrySnapshot snapshot = Sensors::getSnapshot();
 
-    if (tempC != DEVICE_DISCONNECTED_C) {
-      Serial.printf("Temp: %.2f °C\n", tempC);
-    } else {
-      Serial.println("zSensor disconnected (-127.00 °C)");
-    }
+    // Flag a fault if INA226, BH1750, or DS18B20 is missing/disconnected
+    bool missingSensor = !(snapshot.has_voltage && snapshot.has_current &&
+                           snapshot.has_lux && snapshot.has_temp);
+    StatusLed::setSensorFault(missingSensor);
+
+    ConsoleLogger::log(snapshot, HttpService::isBackingOff());
+    HttpService::enqueue(snapshot);
   }
 }
