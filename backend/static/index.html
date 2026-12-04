@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Flashlight Runtime &amp; Thermal Logger</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <!-- Chart.js CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
+  <!-- Application Scripts -->
+  <script src="/js/chart.js" defer></script>
+  <script src="/js/app.js" defer></script>
+</head>
+<body>
+
+  <header class="app-header">
+    <div class="header-info">
+      <h1 id="runTitle">Flashlight Telemetry Monitor</h1>
+      <span id="runDetails" class="subtitle">Select or start a run</span>
+    </div>
+    <div class="header-controls">
+      <select id="runSelect" aria-label="Select Run"></select>
+      <span id="liveBadge" class="status-badge badge-ended">Stopped</span>
+      <button id="refreshBtn" type="button">Reload List</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="stats-grid">
+      <div class="stat-card">
+        <span class="stat-label">Voltage</span>
+        <span class="stat-value stat-voltage" id="statVoltage">-- V</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Current</span>
+        <span class="stat-value stat-current" id="statCurrent">-- mA</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Capacity</span>
+        <span class="stat-value stat-capacity" id="statCapacity">-- mAh</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Energy</span>
+        <span class="stat-value stat-energy" id="statEnergy">-- mWh</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Illuminance</span>
+        <span class="stat-value stat-lux" id="statLux">-- lx</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Temp (Peak)</span>
+        <span class="stat-value stat-temp" id="statTemp">-- °C</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Elapsed Time</span>
+        <span class="stat-value" id="statDuration">00:00</span>
+      </div>
+    </section>
+
+    <section class="chart-container">
+      <canvas id="telemetryChart"></canvas>
+    </section>
+  </main>
+
+</body>
+</html>
