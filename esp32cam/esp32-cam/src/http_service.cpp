@@ -48,7 +48,7 @@ namespace {
     HTTPClient http;
     http.begin(BACKEND_URL);
     http.addHeader("Content-Type", "application/json");
-    http.setTimeout(HTTP_TIMEOUT_MS);
+    http.setTimeout(400);
 
     int httpCode = http.POST(jsonPayload);
     http.end();
