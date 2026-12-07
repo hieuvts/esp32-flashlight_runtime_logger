@@ -78,17 +78,20 @@ void Sensors::update() {
   // Async DS18B20 temperature read (750 ms conversion window)
   if (ds18b20Ready && (now - lastConversionRequest >= 750)) {
     float t = ds18b20.getTempCByIndex(0);
-    currentTempC = (t > -55.0f && t < 125.0f) ? t : -127.0f;
+    if (t > -55.0f && t < 125.0f) {
+      currentTempC = t; // Only update if reading is valid -> keep old value?http.setTimeout(
+    }
     ds18b20.requestTemperatures();
     lastConversionRequest = now;
   }
 
-  // Microsecond-level integration for capacity (mAh / mWh)
+  // Rate-limit INA226 sampling & integration to 50 ms (50,000 µs)
+  // Guarantees fresh data past the 35.2 ms ADC cycle and frees the I2C bus
   unsigned long nowMicros = micros();
-  double dt_hours = (nowMicros - lastIntegrationMicros) / 3600000000.0;
-  lastIntegrationMicros = nowMicros;
+  if (inaReady && (nowMicros - lastIntegrationMicros >= 50000)) {
+    double dt_hours = (nowMicros - lastIntegrationMicros) / 3600000000.0;
+    lastIntegrationMicros = nowMicros;
 
-  if (inaReady) {
     float mA = ina.getCurrent_mA();
     float v  = ina.getBusVoltage();
     if (mA > 0.05f) { // Noise gate
