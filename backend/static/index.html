@@ -5,8 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Flashlight Runtime &amp; Thermal Logger</title>
   <link rel="stylesheet" href="/css/style.css">
-  <!-- Chart.js CDN -->
+  <!-- Chart.js + Zoom Plugin CDNs -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.2.0/dist/chartjs-plugin-zoom.min.js" defer></script>
   <!-- Application Scripts -->
   <script src="/js/chart.js" defer></script>
   <script src="/js/app.js" defer></script>
@@ -58,7 +60,36 @@
     </section>
 
     <section class="chart-container">
-      <canvas id="telemetryChart"></canvas>
+      <div class="chart-toolbar">
+        <div class="toolbar-group">
+          <label for="intervalSelect">Interval</label>
+          <select id="intervalSelect" aria-label="Time Interval">
+            <option value="1" selected>Raw (1s)</option>
+            <option value="5">5s avg</option>
+            <option value="10">10s avg</option>
+            <option value="30">30s avg</option>
+            <option value="60">60s avg</option>
+          </select>
+
+          <label for="smoothSelect">Smooth</label>
+          <select id="smoothSelect" aria-label="Smoothing Window">
+            <option value="0" selected>Off</option>
+            <option value="5">Light (5s)</option>
+            <option value="15">Medium (15s)</option>
+            <option value="30">Strong (30s)</option>
+          </select>
+        </div>
+
+        <div class="toolbar-group">
+          <span class="toolbar-hint">Scroll to zoom &bull; Drag to pan &bull; Double-click to reset</span>
+          <button id="resetZoomBtn" type="button" disabled>Reset Zoom</button>
+          <button id="exportCsvBtn" type="button">Export CSV</button>
+        </div>
+      </div>
+
+      <div class="chart-canvas-wrap">
+        <canvas id="telemetryChart"></canvas>
+      </div>
     </section>
   </main>
 

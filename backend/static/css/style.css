@@ -57,7 +57,7 @@ select, button {
   border-radius: 6px;
   font-size: 0.9rem;
   cursor: pointer;
-  transition: border-color 0.2s ease;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 
 select:focus, button:focus {
@@ -65,8 +65,18 @@ select:focus, button:focus {
   border-color: var(--accent);
 }
 
-button:hover {
+button:hover:not(:disabled) {
   background: #252930;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-active {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .status-badge {
@@ -132,7 +142,52 @@ button:hover {
   background: var(--card-bg);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 20px;
-  height: 520px;
+  padding: 16px 20px 20px;
+  height: 580px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.chart-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.toolbar-group label {
+  font-size: 0.78rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  font-weight: 600;
+}
+
+.toolbar-group select,
+.toolbar-group button {
+  padding: 6px 10px;
+  font-size: 0.84rem;
+}
+
+.toolbar-hint {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.chart-canvas-wrap {
+  flex: 1;
+  min-height: 0;
   position: relative;
 }
