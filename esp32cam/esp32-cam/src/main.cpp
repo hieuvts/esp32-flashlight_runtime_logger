@@ -75,7 +75,7 @@ void loop() {
   NetworkManager::update();
   Sensors::update();
   HttpService::processQueue();
-  StatusLed::update(); // Non-blocking red LED heartbeat
+  StatusLed::update();
 
   unsigned long now = millis();
   if (now - lastLogTime >= LOG_INTERVAL_MS) {
@@ -83,7 +83,15 @@ void loop() {
 
     TelemetrySnapshot snapshot = Sensors::getSnapshot();
 
-    // Flag a fault if INA226, BH1750, or DS18B20 is missing/disconnected
+    // Guard: Ignore if timestamp is valid but identical to the previous cycle
+    static int64_t lastQueuedEpoch = 0;
+    if (snapshot.timestamp > 0 && snapshot.timestamp == lastQueuedEpoch) {
+      return; 
+    }
+    if (snapshot.timestamp > 0) {
+      lastQueuedEpoch = snapshot.timestamp;
+    }
+
     bool missingSensor = !(snapshot.has_voltage && snapshot.has_current &&
                            snapshot.has_lux && snapshot.has_temp);
     StatusLed::setSensorFault(missingSensor);
