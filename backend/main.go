@@ -334,6 +334,10 @@ func handlePostReading(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	raw_json, _ := json.Marshal(rec)
+	// DEBUG: Low raw JSON data before writing to DB
+	logf("[HTTP] RAW JSON received: %s", raw_json)
+
 	var activeRunID int64
 	err := db.QueryRowContext(r.Context(), `
 		SELECT id FROM runs WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1`,
@@ -376,7 +380,7 @@ func handlePostReading(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	logf("[Run %d] V: %s | I: %s | Lux: %s | Temp: %s | Cap: %s | Eng: %s",
+	logf("[Run %d] V: %s | I: %s | Lux: %s | Temp: %s | Capacity: %s | Engergy: %s",
 		activeRunID,
 		fmtOpt(rec.VoltageV, "%.3fV"),
 		fmtOpt(rec.CurrentMA, "%.2fmA"),

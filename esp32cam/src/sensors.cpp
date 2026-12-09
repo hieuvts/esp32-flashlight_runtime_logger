@@ -7,7 +7,7 @@
 
 #define PIN_I2C_SDA 14
 #define PIN_I2C_SCL 15
-#define PIN_DS18B20 13
+#define PIN_DS18B20 2
 
 namespace {
   const float SHUNT_OHM       = 0.100f;
@@ -76,11 +76,12 @@ void Sensors::update() {
   unsigned long now = millis();
 
   // Async DS18B20 temperature read (750 ms conversion window)
-  if (ds18b20Ready && (now - lastConversionRequest >= 750)) {
+  if (ds18b20Ready && (now - lastConversionRequest >= 1000)) {
     float t = ds18b20.getTempCByIndex(0);
-    if (t > -55.0f && t < 125.0f) {
-      currentTempC = t; // Only update if reading is valid -> keep old value?http.setTimeout(
-    }
+    // if (t > -55.0f && t < 125.0f) {
+    //   currentTempC = t; // Only update if reading is valid -> keep old value?http.setTimeout(
+    // }
+    currentTempC = t;
     ds18b20.requestTemperatures();
     lastConversionRequest = now;
   }
