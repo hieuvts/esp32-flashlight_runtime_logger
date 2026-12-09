@@ -110,6 +110,8 @@ function smoothSeries(points, windowSec) {
 class TelemetryApp {
   constructor() {
     this.pollInterval = null;
+    this.bannerTimer = null;
+    this.runs = [];
     this.activeRunId = null;
     this.currentRun = null;
     this.rawReadings = [];
@@ -119,9 +121,27 @@ class TelemetryApp {
     // DOM Elements
     this.runSelect = document.getElementById('runSelect');
     this.refreshBtn = document.getElementById('refreshBtn');
+    this.newRunBtn = document.getElementById('newRunBtn');
+    this.stopRunBtn = document.getElementById('stopRunBtn');
+    this.deleteRunBtn = document.getElementById('deleteRunBtn');
     this.liveBadge = document.getElementById('liveBadge');
     this.runTitle = document.getElementById('runTitle');
     this.runDetails = document.getElementById('runDetails');
+    this.statusBanner = document.getElementById('statusBanner');
+
+    // Start Run Modal Elements
+    this.startRunModal = document.getElementById('startRunModal');
+    this.startRunForm = document.getElementById('startRunForm');
+    this.activeRunWarning = document.getElementById('activeRunWarning');
+    this.closeModalBtn = document.getElementById('closeModalBtn');
+    this.cancelModalBtn = document.getElementById('cancelModalBtn');
+    this.submitStartRunBtn = document.getElementById('submitStartRunBtn');
+    this.inputRunName = document.getElementById('inputRunName');
+    this.inputFlashlight = document.getElementById('inputFlashlight');
+    this.inputBattery = document.getElementById('inputBattery');
+    this.inputMode = document.getElementById('inputMode');
+    this.inputAmbientTemp = document.getElementById('inputAmbientTemp');
+    this.inputNotes = document.getElementById('inputNotes');
 
     this.intervalSelect = document.getElementById('intervalSelect');
     this.smoothSelect = document.getElementById('smoothSelect');
@@ -150,29 +170,187 @@ class TelemetryApp {
   bindEvents() {
     this.runSelect.addEventListener('change', (e) => this.switchRun(e.target.value));
     this.refreshBtn.addEventListener('click', () => this.loadRuns());
+    this.newRunBtn.addEventListener('click', () => this.openStartModal());
+    this.stopRunBtn.addEventListener('click', () => this.stopActiveRun());
+    this.deleteRunBtn.addEventListener('click', () => this.deleteSelectedRun());
+
+    this.closeModalBtn.addEventListener('click', () => this.startRunModal.close());
+    this.cancelModalBtn.addEventListener('click', () => this.startRunModal.close());
+    this.startRunModal.addEventListener('click', (e) => {
+      if (e.target === this.startRunModal) this.startRunModal.close();
+    });
+    this.startRunForm.addEventListener('submit', (e) => this.handleStartRunSubmit(e));
+
     this.intervalSelect.addEventListener('change', () => this.renderChart());
     this.smoothSelect.addEventListener('change', () => this.renderChart());
     this.resetZoomBtn.addEventListener('click', () => this.chart.resetZoom());
     this.exportCsvBtn.addEventListener('click', () => this.exportCsv());
   }
 
-  async loadRuns() {
-    try {
-      const res = await fetch(`${baseURL}/api/runs`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const runs = await res.json();
+  hasActiveRun() {
+    return this.runs.some((r) => r.ended_at === null);
+  }
 
-      this.runSelect.innerHTML = '';
-      if (!runs || runs.length === 0) {
-        this.runSelect.innerHTML = '<option value="">No runs found</option>';
-        this.currentRun = null;
-        this.rawReadings = [];
-        this.chart.reset();
-        this.clearStats();
+  updateControlStates() {
+    const anyActive = this.hasActiveRun();
+    const selectedStopped = Boolean(this.currentRun && this.currentRun.ended_at !== null);
+    this.stopRunBtn.disabled = !anyActive;
+    this.deleteRunBtn.disabled = !selectedStopped;
+  }
+
+  showBanner(message, type = 'info') {
+    clearTimeout(this.bannerTimer);
+    this.statusBanner.textContent = message;
+    this.statusBanner.className = `status-banner banner-${type}`;
+    this.statusBanner.hidden = false;
+    this.bannerTimer = setTimeout(() => {
+      this.statusBanner.hidden = true;
+    }, type === 'error' ? 6000 : 3500);
+  }
+
+  async readErrorMessage(res) {
+    try {
+      const data = await res.json();
+      if (data && data.error) return data.error;
+    } catch (_) {
+      // ignore non-JSON body
+    }
+    return `HTTP ${res.status}`;
+  }
+
+  openStartModal() {
+    this.startRunForm.reset();
+    this.activeRunWarning.hidden = !this.hasActiveRun();
+    this.startRunModal.showModal();
+    this.inputRunName.focus();
+  }
+
+  async handleStartRunSubmit(e) {
+    e.preventDefault();
+
+    let ambientTemp = null;
+    const rawAmbient = this.inputAmbientTemp.value.trim();
+    if (rawAmbient !== '') {
+      const parsed = Number(rawAmbient);
+      if (!Number.isFinite(parsed)) {
+        this.showBanner('Ambient temperature must be a valid number.', 'error');
+        return;
+      }
+      ambientTemp = parsed;
+    }
+
+    const payload = {
+      name: this.inputRunName.value.trim(),
+      flashlight: this.inputFlashlight.value.trim(),
+      battery: this.inputBattery.value.trim(),
+      mode_label: this.inputMode.value.trim(),
+      ambient_temp_c: ambientTemp,
+      notes: this.inputNotes.value.trim()
+    };
+
+    this.submitStartRunBtn.disabled = true;
+    try {
+      const res = await fetch(`${baseURL}/api/runs/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        const msg = await this.readErrorMessage(res);
+        this.showBanner(`Failed to start run: ${msg}`, 'error');
         return;
       }
 
-      runs.forEach((r) => {
+      const created = await res.json();
+      this.startRunModal.close();
+      this.activeRunId = created.id;
+      await this.loadRuns();
+      this.showBanner(`Started Run #${created.id} — ${created.name}`, 'info');
+    } catch (err) {
+      console.error('Failed to start run:', err);
+      this.showBanner('Network error while starting run.', 'error');
+    } finally {
+      this.submitStartRunBtn.disabled = false;
+    }
+  }
+
+  async stopActiveRun() {
+    if (!this.hasActiveRun()) return;
+
+    this.stopRunBtn.disabled = true;
+    try {
+      const res = await fetch(`${baseURL}/api/runs/stop`, { method: 'POST' });
+      if (!res.ok) {
+        const msg = await this.readErrorMessage(res);
+        this.showBanner(`Failed to stop run: ${msg}`, 'error');
+        this.updateControlStates();
+        return;
+      }
+
+      const data = await res.json();
+      await this.loadRuns();
+      const stopped = data.stopped_runs || 0;
+      this.showBanner(stopped > 0 ? 'Stopped active run.' : 'No active run to stop.', 'info');
+    } catch (err) {
+      console.error('Failed to stop run:', err);
+      this.showBanner('Network error while stopping run.', 'error');
+      this.updateControlStates();
+    }
+  }
+
+  async deleteSelectedRun() {
+    if (!this.currentRun || this.currentRun.ended_at === null) return;
+
+    const runId = this.currentRun.id;
+    const runName = this.currentRun.name || 'Untitled';
+    const confirmed = window.confirm(`Delete Run #${runId} ("${runName}") and all its readings?`);
+    if (!confirmed) return;
+
+    this.deleteRunBtn.disabled = true;
+    try {
+      const res = await fetch(`${baseURL}/api/runs/${runId}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const msg = await this.readErrorMessage(res);
+        this.showBanner(`Failed to delete run: ${msg}`, 'error');
+        this.updateControlStates();
+        return;
+      }
+
+      this.activeRunId = null;
+      await this.loadRuns();
+      this.showBanner(`Deleted Run #${runId}.`, 'info');
+    } catch (err) {
+      console.error('Failed to delete run:', err);
+      this.showBanner('Network error while deleting run.', 'error');
+      this.updateControlStates();
+    }
+  }
+
+  async loadRuns() {
+    try {
+      const res = await fetch(`${baseURL}/api/runs`);
+      if (!res.ok) throw new Error(await this.readErrorMessage(res));
+      const runs = await res.json();
+      this.runs = Array.isArray(runs) ? runs : [];
+
+      this.runSelect.innerHTML = '';
+      if (this.runs.length === 0) {
+        clearInterval(this.pollInterval);
+        this.runSelect.innerHTML = '<option value="">No runs found</option>';
+        this.activeRunId = null;
+        this.currentRun = null;
+        this.rawReadings = [];
+        this.runTitle.textContent = 'Flashlight Telemetry Monitor';
+        this.runDetails.textContent = 'No runs yet — click "+ New Run" to start';
+        this.liveBadge.textContent = 'IDLE';
+        this.liveBadge.className = 'status-badge badge-ended';
+        this.chart.reset();
+        this.clearStats();
+        this.updateControlStates();
+        return;
+      }
+
+      this.runs.forEach((r) => {
         const opt = document.createElement('option');
         opt.value = r.id;
         const status = r.ended_at === null ? '● LIVE' : 'ended';
@@ -180,14 +358,15 @@ class TelemetryApp {
         this.runSelect.appendChild(opt);
       });
 
-      const stillExists = runs.some((r) => String(r.id) === String(this.activeRunId));
+      const stillExists = this.runs.some((r) => String(r.id) === String(this.activeRunId));
       if (!this.activeRunId || !stillExists) {
-        this.activeRunId = runs[0].id;
+        this.activeRunId = this.runs[0].id;
       }
       this.runSelect.value = this.activeRunId;
-      this.switchRun(this.activeRunId);
+      await this.switchRun(this.activeRunId);
     } catch (err) {
       console.error('Failed to load runs:', err);
+      this.showBanner(`Failed to load runs: ${err.message}`, 'error');
     }
   }
 
@@ -217,7 +396,12 @@ class TelemetryApp {
 
       const { run, readings } = await res.json();
       this.currentRun = run;
+      const runIdx = this.runs.findIndex((r) => r.id === run.id);
+      if (runIdx !== -1) {
+        this.runs[runIdx] = run;
+      }
       this.renderHeader(run);
+      this.updateControlStates();
 
       let added = 0;
       if (Array.isArray(readings) && readings.length > 0) {
@@ -301,7 +485,18 @@ class TelemetryApp {
 
   renderHeader(run) {
     this.runTitle.textContent = `Run #${run.id} — ${run.name || 'Untitled'}`;
-    this.runDetails.textContent = `${run.flashlight || 'Flashlight'} | ${run.battery || 'Battery'} | Mode: ${run.mode_label || 'Default'}`;
+    const details = [
+      run.flashlight || 'Flashlight',
+      run.battery || 'Battery',
+      `Mode: ${run.mode_label || 'Default'}`
+    ];
+    if (isValidNum(run.ambient_temp_c)) {
+      details.push(`Ambient: ${run.ambient_temp_c.toFixed(1)} °C`);
+    }
+    if (run.notes) {
+      details.push(run.notes);
+    }
+    this.runDetails.textContent = details.join(' | ');
 
     if (run.ended_at === null) {
       this.liveBadge.textContent = '● LIVE';

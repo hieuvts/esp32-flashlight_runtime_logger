@@ -46,7 +46,8 @@ body {
 .header-controls {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 select, button {
@@ -77,6 +78,61 @@ button:disabled {
 .btn-active {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.btn-primary {
+  background: var(--active);
+  border-color: var(--active);
+  color: #fff;
+  font-weight: 600;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #36b54d;
+  border-color: #36b54d;
+}
+
+.btn-danger {
+  background: var(--inactive);
+  border-color: var(--inactive);
+  color: #fff;
+  font-weight: 600;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #e54845;
+  border-color: #e54845;
+}
+
+.btn-danger-outline {
+  border-color: rgba(218, 54, 51, 0.55);
+  color: #ff7b72;
+}
+
+.btn-danger-outline:hover:not(:disabled) {
+  background: rgba(218, 54, 51, 0.16);
+  border-color: var(--inactive);
+}
+
+.status-banner {
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  font-size: 0.88rem;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+}
+
+.status-banner.banner-error {
+  border-color: var(--inactive);
+  background: rgba(218, 54, 51, 0.14);
+  color: #ffa198;
+}
+
+.status-banner.banner-info {
+  border-color: var(--active);
+  background: rgba(46, 160, 67, 0.14);
+  color: #7ee787;
 }
 
 .status-badge {
@@ -190,4 +246,121 @@ button:disabled {
   flex: 1;
   min-height: 0;
   position: relative;
+}
+
+/* Start Run Modal */
+dialog.modal {
+  margin: auto;
+  width: min(500px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card-bg);
+  color: var(--text);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+}
+
+dialog.modal::backdrop {
+  background: rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(2px);
+}
+
+.modal-form {
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.modal-header h2 {
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: #fff;
+}
+
+.modal-close {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 1.4rem;
+  line-height: 1;
+  padding: 2px 6px;
+}
+
+.modal-close:hover:not(:disabled) {
+  background: transparent;
+  color: #fff;
+}
+
+.modal-warning {
+  font-size: 0.84rem;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: rgba(253, 126, 20, 0.12);
+  border: 1px solid rgba(253, 126, 20, 0.5);
+  color: #ffb36b;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.form-field-full {
+  grid-column: 1 / -1;
+}
+
+.form-field label {
+  font-size: 0.76rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  font-weight: 600;
+}
+
+.form-field input,
+.form-field textarea {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 0.9rem;
+  font-family: inherit;
+}
+
+.form-field input:focus,
+.form-field textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.form-field textarea {
+  resize: vertical;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+@media (max-width: 520px) {
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
 }
