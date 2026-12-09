@@ -239,6 +239,8 @@ class TelemetryChart {
 
     this.chart.data.datasets.forEach((ds) => {
       ds.tension = tension;
+      // Show visible dots when a run only has 1-2 readings; hide for dense curves
+      ds.pointRadius = ds.data.length <= 2 ? 3 : 0;
     });
 
     // Keep zoom/pan upper bound in sync as live runs grow
