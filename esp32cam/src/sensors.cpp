@@ -23,7 +23,10 @@ namespace {
   bool ds18b20Ready = false;
 
   unsigned long lastConversionRequest = 0;
-  float currentTempC = -127.0f;
+  float currentTempC                  = -127.0f;
+  bool hasValidTemp                   = false;
+  uint8_t ds18b20ErrorCount           = 0;
+  const uint8_t DS18B20_MAX_ERRORS    = 3;
 
   double integrated_mAh = 0.0;
   double integrated_mWh = 0.0;
@@ -64,9 +67,10 @@ void Sensors::init() {
     ds18b20Ready = true;
     ds18b20.requestTemperatures();
     lastConversionRequest = millis();
-    Serial.printf("[DS18B20] Initialized (%d probe found on GPIO 13).\n", ds18b20.getDeviceCount());
+    Serial.printf("[DS18B20] Initialized (%d probe found on GPIO %d).\n",
+                  ds18b20.getDeviceCount(), PIN_DS18B20);
   } else {
-    Serial.println("[DS18B20] Warning: Probe not detected on GPIO 13!");
+    Serial.printf("[DS18B20] Warning: Probe not detected on GPIO %d!\n", PIN_DS18B20);
   }
 
   lastIntegrationMicros = micros();
@@ -75,13 +79,22 @@ void Sensors::init() {
 void Sensors::update() {
   unsigned long now = millis();
 
-  // Async DS18B20 temperature read (750 ms conversion window)
+  // Async DS18B20 temperature read (1000 ms poll > 750 ms 12-bit conversion window)
   if (ds18b20Ready && (now - lastConversionRequest >= 1000)) {
     float t = ds18b20.getTempCByIndex(0);
-    // if (t > -55.0f && t < 125.0f) {
-    //   currentTempC = t; // Only update if reading is valid -> keep old value?http.setTimeout(
-    // }
-    currentTempC = t;
+    bool isPowerOnReset = (!hasValidTemp && t == 85.0f);
+    if (t > -55.0f && t < 125.0f && !isPowerOnReset) {
+      currentTempC      = t;
+      hasValidTemp      = true;
+      ds18b20ErrorCount = 0;
+    } else {
+      if (ds18b20ErrorCount < DS18B20_MAX_ERRORS) {
+        ds18b20ErrorCount++;
+      }
+      if (ds18b20ErrorCount >= DS18B20_MAX_ERRORS) {
+        currentTempC = -127.0f; // Report disconnected after consecutive failures
+      }
+    }
     ds18b20.requestTemperatures();
     lastConversionRequest = now;
   }
@@ -139,4 +152,10 @@ TelemetrySnapshot Sensors::getSnapshot() {
 
 bool Sensors::isInaReady() {
   return inaReady;
+}
+
+void Sensors::resetAccumulators() {
+  integrated_mAh = 0.0;
+  integrated_mWh = 0.0;
+  lastIntegrationMicros = micros();
 }

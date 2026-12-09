@@ -4,7 +4,6 @@
 #include "sensors.h"
 #include "http_service.h"
 #include "status_led.h"
-#include "pintest.h"
 
 #define PIN_FLASH_LED 4
 
@@ -59,7 +58,6 @@ void setup() {
 
   Sensors::init();
   HttpService::init();
-  // PinTest::init();
   if (Sensors::isInaReady()) {
     Serial.println("[Boot] INA226 OK — signaling ready (flash x2)...");
     flashLed(2);
@@ -100,5 +98,4 @@ void loop() {
     ConsoleLogger::log(snapshot, HttpService::isBackingOff());
     HttpService::enqueue(snapshot);
   }
-  // PinTest::update();
 }

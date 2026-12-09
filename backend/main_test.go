@@ -244,16 +244,17 @@ func TestPostReading(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("start run failed: %d", rec.Code)
 	}
+	startedRun := decodeJSON[Run](t, rec)
 
-	// 2. Normal reading -> 201 Created ("ok")
+	// 2. Normal reading -> 201 Created ("ok") with run_id + run_started_at
 	payload := `{"timestamp":1765000010,"lux":123.5,"temp_c":38.2,"voltage_v":3.912,"current_ma":450.12,"capacity_mah":12.345,"energy_mwh":48.912}`
 	rec = doRequest(t, handler, http.MethodPost, "/api/readings", payload)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("normal reading status = %d, want 201: %s", rec.Code, rec.Body.String())
 	}
 	resp := decodeJSON[map[string]any](t, rec)
-	if resp["status"] != "ok" {
-		t.Fatalf("status = %v, want ok", resp["status"])
+	if resp["status"] != "ok" || resp["run_id"] != float64(startedRun.ID) || resp["run_started_at"] != float64(startedRun.StartedAt) {
+		t.Fatalf("unexpected ok response: %+v (want run_id=%d, run_started_at=%d)", resp, startedRun.ID, startedRun.StartedAt)
 	}
 
 	// 3. Duplicate (run_id, timestamp) -> 201 Created ("duplicate_ignored") so ESP32 dequeues it
@@ -262,8 +263,8 @@ func TestPostReading(t *testing.T) {
 		t.Fatalf("duplicate reading status = %d, want 201", rec.Code)
 	}
 	resp = decodeJSON[map[string]any](t, rec)
-	if resp["status"] != "duplicate_ignored" {
-		t.Fatalf("duplicate status = %v, want duplicate_ignored", resp["status"])
+	if resp["status"] != "duplicate_ignored" || resp["run_id"] != float64(startedRun.ID) || resp["run_started_at"] != float64(startedRun.StartedAt) {
+		t.Fatalf("unexpected duplicate response: %+v", resp)
 	}
 
 	// 4. Timestamp 0 triggers server-side Unix epoch fallback, and null sensor fields are preserved

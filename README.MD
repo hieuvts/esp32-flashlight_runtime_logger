@@ -10,23 +10,23 @@ A small ESP32-based logger for flashlight testing. It measures battery current a
 |---------|-----------------------------|-----------|---------------|
 | INA226  | Battery voltage and current | I2C       | `0x40`        |
 | BH1750  | Light level (lux)           | I2C       | `0x23`        |
-| DS18B20 | Temperature                 | 1-Wire    | GPIO13        |
+| DS18B20 | Temperature                 | 1-Wire    | GPIO2         |
 
 ### Pin mapping
 
 ```cpp
 #define PIN_I2C_SDA 14
 #define PIN_I2C_SCL 15
-#define PIN_DS18B20 13
+#define PIN_DS18B20 2
 ```
 
 | Signal  | GPIO |
 |---------|------|
 | I2C SDA | 14   |
 | I2C SCL | 15   |
-| DS18B20 | 13   |
+| DS18B20 | 2    |
 
-Since no SD card is used, GPIO13, GPIO14 and GPIO15 are free for these sensors.
+Since no SD card is used, GPIO2, GPIO14 and GPIO15 are free for these sensors. Note that `GPIO2` is an ESP32-CAM boot-strapping pin: if wired UART flashing fails while `IO0` is grounded, temporarily disconnect the DS18B20 data/pull-up line (OTA updates are unaffected).
 
 ### Sensor settings
 
@@ -123,4 +123,4 @@ curl -X POST http://localhost:8080/api/runs/stop
 
 - **DS18B20 not detected or dropping out:** check the data line first. With the sensor idle and powered, DATA should sit near 3.3 V. Loose Dupont or breadboard contacts are a common cause of intermittent failures.
 - **Current reads too low or maxes out:** the shunt limit is about 0.8 A for R100; see "Sensor settings" above.
-- **Do not initialize `SD_MMC`:** it would claim GPIO13 (and others) used by the sensors.
+- **Do not initialize `SD_MMC`:** it would claim GPIO2, GPIO14, and GPIO15 used by the sensors.
