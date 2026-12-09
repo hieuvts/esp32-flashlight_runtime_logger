@@ -44,23 +44,80 @@ With the stock R100 shunt, the INA226 can only measure up to about 0.8 A. For hi
 - Keep the high-current path (battery, shunt, flashlight) on short, thick wires and off the breadboard.
 - Connect the logic ground to the battery negative terminal with its own wire.
 
-## Configuration
+## Prerequisites
 
-### Wi-Fi credentials
+### Hardware
+- **AI-Thinker ESP32-CAM** (camera module and SD card are not required)
+- **INA226**, **BH1750**, and **DS18B20** sensors (plus a 4.7 kOhm pull-up resistor for DS18B20 if your module does not include one)
+- **5 V power supply** for normal operation
+- **USB-to-TTL serial adapter** (e.g., CH340 or FTDI) for the initial wired firmware flash
 
-Set your Wi-Fi name and password, and Go backend URL in `include/secrets.h`:
+### Software
+- **[Go](https://go.dev/)** (matching `backend/go.mod`; no C compiler / CGO required since the backend uses pure-Go SQLite)
+- **[VS Code](https://code.visualstudio.com/)** with the **[PlatformIO](https://platformio.org/)** extension (or the PlatformIO CLI `pio`)
 
-Do not commit this file to a public repository.
+## Setup & Usage Tutorial
 
-### Static IP
+### 1. Configure Wi-Fi and backend URL
 
-Set the ESP32's static IP in `platformio.ini`. But first you need to config it to work with OTA firmware update. Feels free to use CH340 as wired console.
-I just don't like the wiring job!
+Copy the example secrets template to `esp32cam/include/secrets.h`:
 
-## Build and upload
+```bash
+cp esp32cam/include/secrets.h.example esp32cam/include/secrets.h
+```
 
-This project uses [PlatformIO](https://platformio.org/) extension on VSCode, Go as backend, database processing and serving HTML static file.
-After flashing success, just power on ESP32 with 5V supply.
+Edit `esp32cam/include/secrets.h` and set your Wi-Fi credentials and the LAN IP of the machine running the Go backend:
+
+```cpp
+#define WIFI_SSID   "your-wifi-ssid"
+#define WIFI_PASS   "your-wifi-password"
+#define BACKEND_URL "http://192.168.1.10:8080/api/readings"
+```
+
+`secrets.h` is gitignored — do not commit real credentials to a public repository.
+
+### 2. Start the Go backend
+
+Run the server from inside the `backend/` directory (so `flashlight.db` and `./static` resolve cleanly):
+
+```bash
+cd backend
+go run .
+```
+
+The server listens on `http://0.0.0.0:8080` and automatically initializes `flashlight.db`. Open `http://localhost:8080` in your browser to verify the dashboard loads.
+
+### 3. Build and flash the ESP32 firmware
+
+Open the `esp32cam/` folder in VS Code with PlatformIO (or run `pio` from inside `esp32cam/`).
+
+- **First-time wired flash (USB-to-TTL / CH340):**
+  1. Temporarily comment out `upload_protocol = espota` and `upload_port` in `esp32cam/platformio.ini` (and set `monitor_port` to your serial COM/tty port).
+  2. Connect `IO0` to `GND`, press reset, upload the firmware, then remove the `IO0` jumper and reset.
+  3. Watch the serial monitor (`115200` baud) to see the ESP32's IP address and sensor initialization logs. On boot, the flash LED blinks **2x** if the INA226 initialized cleanly (**5x** if INA226 failed).
+- **Wireless OTA updates (after the first flash):**
+  1. Assign a static DHCP lease for the ESP32 on your router (recommended) and set that IP as `upload_port` in `esp32cam/platformio.ini` with `upload_protocol = espota`.
+  2. Power the ESP32 from a 5 V supply and upload over Wi-Fi without needing the CH340 wiring.
+
+### 4. Start and stop a logging run
+
+The backend only stores incoming readings while a run is active (`ended_at IS NULL`).
+
+Start a new run:
+
+```bash
+curl -X POST http://localhost:8080/api/runs/start \
+  -H "Content-Type: application/json" \
+  -d '{"name":"High Mode Test","flashlight":"Convoy S2+","battery":"18650 3500mAh","mode_label":"High","ambient_temp_c":25.0}'
+```
+
+Open `http://localhost:8080` to watch live voltage, current, capacity, energy, lux, and temperature charts (with zoom, smoothing, interval averaging, and CSV export).
+
+Stop the active run when finished:
+
+```bash
+curl -X POST http://localhost:8080/api/runs/stop
+```
 
 ## Troubleshooting
 
