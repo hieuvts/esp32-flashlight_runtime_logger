@@ -456,9 +456,10 @@ func (s *Server) handlePostReading(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var activeRunID int64
+	var activeRunStartedAt int64
 	err := s.db.QueryRowContext(r.Context(), `
-		SELECT id FROM runs WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1`,
-	).Scan(&activeRunID)
+		SELECT id, started_at FROM runs WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1`,
+	).Scan(&activeRunID, &activeRunStartedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		logf("[HTTP] Rejected reading from %s: no active run", r.RemoteAddr)
 		writeJSONError(w, http.StatusConflict, "no active run; start a run before logging readings")
@@ -491,8 +492,9 @@ func (s *Server) handlePostReading(w http.ResponseWriter, r *http.Request) {
 		logf("[Run %d] Skipped duplicate reading (ts: %d)", activeRunID, rec.Timestamp)
 		// Return 201 Created so strict ESP32 HTTP clients dequeue the duplicate instead of retrying forever
 		writeJSONResponse(w, http.StatusCreated, map[string]any{
-			"status": "duplicate_ignored",
-			"run_id": activeRunID,
+			"status":         "duplicate_ignored",
+			"run_id":         activeRunID,
+			"run_started_at": activeRunStartedAt,
 		})
 		return
 	}
@@ -508,8 +510,9 @@ func (s *Server) handlePostReading(w http.ResponseWriter, r *http.Request) {
 	)
 
 	writeJSONResponse(w, http.StatusCreated, map[string]any{
-		"status": "ok",
-		"run_id": activeRunID,
+		"status":         "ok",
+		"run_id":         activeRunID,
+		"run_started_at": activeRunStartedAt,
 	})
 }
 

@@ -140,3 +140,9 @@ TelemetrySnapshot Sensors::getSnapshot() {
 bool Sensors::isInaReady() {
   return inaReady;
 }
+
+void Sensors::resetAccumulators() {
+  integrated_mAh = 0.0;
+  integrated_mWh = 0.0;
+  lastIntegrationMicros = micros();
+}
