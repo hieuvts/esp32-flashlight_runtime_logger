@@ -94,7 +94,7 @@ Open the `esp32cam/` folder in VS Code with PlatformIO (or run `pio` from inside
 - **First-time wired flash (USB-to-TTL / CH340):**
   1. Temporarily comment out `upload_protocol = espota` and `upload_port` in `esp32cam/platformio.ini` (and set `monitor_port` to your serial COM/tty port).
   2. Connect `IO0` to `GND`, press reset, upload the firmware, then remove the `IO0` jumper and reset.
-  3. Watch the serial monitor (`115200` baud) to see the ESP32's IP address and sensor initialization logs. On boot, the flash LED blinks **2x** if the INA226 initialized cleanly (**5x** if INA226 failed).
+  3. Watch the serial monitor (`115200` baud) to see the ESP32's IP address and sensor initialization logs. On boot, the onboard red status LED blinks **2x** if the INA226 initialized cleanly (**5x** if INA226 failed).
 - **Wireless OTA updates (after the first flash):**
   1. Assign a static DHCP lease for the ESP32 on your router (recommended) and set that IP as `upload_port` in `esp32cam/platformio.ini` with `upload_protocol = espota`.
   2. Power the ESP32 from a 5 V supply and upload over Wi-Fi without needing the CH340 wiring.

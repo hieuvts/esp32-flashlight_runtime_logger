@@ -5,40 +5,8 @@
 #include "http_service.h"
 #include "status_led.h"
 
-#define PIN_FLASH_LED 4
-
 const unsigned long LOG_INTERVAL_MS = 1000;
 unsigned long lastLogTime = 0;
-
-void flashReadySignal() {
-  pinMode(PIN_FLASH_LED, OUTPUT);
-  digitalWrite(PIN_FLASH_LED, LOW);
-
-  Serial.println("[Boot] Signaling ready (flash x2)...");
-
-  digitalWrite(PIN_FLASH_LED, HIGH);
-  delay(120);
-  digitalWrite(PIN_FLASH_LED, LOW);
-  delay(150);
-
-  digitalWrite(PIN_FLASH_LED, HIGH);
-  delay(120);
-  digitalWrite(PIN_FLASH_LED, LOW);
-}
-
-void flashLed(int count, int onMs = 120, int offMs = 150) {
-  pinMode(PIN_FLASH_LED, OUTPUT);
-  digitalWrite(PIN_FLASH_LED, LOW);
-
-  for (int i = 0; i < count; i++) {
-    digitalWrite(PIN_FLASH_LED, HIGH);
-    delay(onMs);
-    digitalWrite(PIN_FLASH_LED, LOW);
-    if (i < count - 1) {
-      delay(offMs);
-    }
-  }
-}
 
 void setup() {
   ConsoleLogger::init(115200);
@@ -51,19 +19,17 @@ void setup() {
 
   NetworkManager::init();
 
-  Serial.println("[Boot] Wi-Fi ready. Pausing 10s before signal...");
+  Serial.println("[Boot] Wi-Fi ready. Pausing 10s before sensor init...");
   delay(10000);
-
-  flashReadySignal();
 
   Sensors::init();
   HttpService::init();
   if (Sensors::isInaReady()) {
-    Serial.println("[Boot] INA226 OK — signaling ready (flash x2)...");
-    flashLed(2);
+    Serial.println("[Boot] INA226 OK — signaling ready (red LED x2)...");
+    StatusLed::blink(2);
   } else {
-    Serial.println("[Boot] INA226 FAILED — signaling error (flash x5)...");
-    flashLed(5);
+    Serial.println("[Boot] INA226 FAILED — signaling error (red LED x5)...");
+    StatusLed::blink(5);
   }
 
   lastLogTime = millis();

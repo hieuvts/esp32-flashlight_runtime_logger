@@ -26,6 +26,22 @@ void StatusLed::init() {
   state = State::IDLE;
 }
 
+void StatusLed::blink(int count, int onMs, int offMs) {
+  digitalWrite(PIN_RED_LED, LED_OFF);
+
+  for (int i = 0; i < count; i++) {
+    digitalWrite(PIN_RED_LED, LED_ON);
+    delay(onMs);
+    digitalWrite(PIN_RED_LED, LED_OFF);
+    if (i < count - 1) {
+      delay(offMs);
+    }
+  }
+
+  lastCycleStart = millis();
+  state = State::IDLE;
+}
+
 void StatusLed::setSensorFault(bool hasFault) {
   sensorFault = hasFault;
 }

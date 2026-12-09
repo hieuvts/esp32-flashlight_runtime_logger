@@ -35,7 +35,7 @@ Concise project instructions for coding agents working in this repository.
     - `INA226` at `0x40` (bus voltage & current; stock `R100` `0.100 Ω` shunt caps measurement at `~0.79 A` / `~82 mV` drop — keep `SHUNT_OHM` and `MAX_CURRENT_A` consistent).
     - `BH1750` at `0x23` (`CONTINUOUS_HIGH_RES_MODE_2`, 0.5 lx resolution).
   - 1-Wire: `PIN_DS18B20 = GPIO2` (async non-blocking conversions). **Caution:** `GPIO2` is an ESP32-CAM boot-strapping pin (must not be pulled HIGH incorrectly during serial download mode); account for this when flashing over UART or modifying pull-ups.
-  - LEDs: `PIN_FLASH_LED = GPIO4` (boot signaling), `PIN_RED_LED = GPIO33` (active-LOW status heartbeat).
+  - Status LED: `PIN_RED_LED = GPIO33` (active-LOW; handles both boot blink signaling via `StatusLed::blink()` and non-blocking runtime heartbeat). Do not use the white flash LED (`GPIO4`) so firmware stays portable across ESP32 boards.
 - **Non-blocking `loop()`:** Do not add `delay()` inside `loop()`. Keep `NetworkManager::update()` (`ArduinoOTA.handle()`), `Sensors::update()` (50 ms INA226 coulomb integration + async DS18B20), `HttpService::processQueue()`, and `StatusLed::update()` responsive.
 - **HTTP timeouts & OTA:** Keep HTTP client timeouts short so backend outages do not stall `loop()` or break OTA/integration. Preserve `board_build.partitions = min_spiffs.csv` in `esp32cam/platformio.ini` so OTA updates fit.
 
