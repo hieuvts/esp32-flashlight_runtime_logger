@@ -1,17 +1,33 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
+
+const maxJSONBodyBytes int64 = 64 << 10 // 64 KiB
+
+type Config struct {
+	Addr      string
+	DBPath    string
+	StaticDir string
+}
 
 type Run struct {
 	ID           int64    `json:"id"`
@@ -35,7 +51,9 @@ type Reading struct {
 	EnergyMWh   *float64 `json:"energy_mwh"`
 }
 
-var db *sql.DB
+type Server struct {
+	db *sql.DB
+}
 
 func logf(format string, args ...any) {
 	ts := time.Now().Format("2006/01/02 15:04:05.000")
@@ -49,14 +67,37 @@ func fmtOpt(val *float64, format string) string {
 	return fmt.Sprintf(format, *val)
 }
 
-func main() {
-	var err error
-	dsn := "flashlight.db?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(2000)"
-	db, err = sql.Open("sqlite", dsn)
-	if err != nil {
-		log.Fatal(err)
+// loadConfig resolves settings with precedence: CLI flag > environment variable > default.
+func loadConfig(args []string, getenv func(string) string) (Config, error) {
+	envOrDefault := func(key, fallback string) string {
+		if v := strings.TrimSpace(getenv(key)); v != "" {
+			return v
+		}
+		return fallback
 	}
-	defer db.Close()
+
+	fs := flag.NewFlagSet("flashlight-logger", flag.ContinueOnError)
+	addr := fs.String("addr", envOrDefault("FLOG_ADDR", ":8080"), "HTTP listen address (env: FLOG_ADDR)")
+	dbPath := fs.String("db", envOrDefault("FLOG_DB", "flashlight.db"), "SQLite database path (env: FLOG_DB)")
+	staticDir := fs.String("static", envOrDefault("FLOG_STATIC", "./static"), "Static frontend directory (env: FLOG_STATIC)")
+
+	if err := fs.Parse(args); err != nil {
+		return Config{}, err
+	}
+
+	return Config{
+		Addr:      *addr,
+		DBPath:    *dbPath,
+		StaticDir: *staticDir,
+	}, nil
+}
+
+func openDB(dbPath string) (*sql.DB, error) {
+	dsn := filepath.ToSlash(dbPath) + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(2000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
 
 	// Serialize SQLite access through a single connection to avoid lock contention
 	db.SetMaxOpenConns(1)
@@ -64,39 +105,93 @@ func main() {
 	db.SetConnMaxLifetime(time.Hour)
 
 	if err := db.Ping(); err != nil {
-		log.Fatalf("Failed to connect to SQLite: %v", err)
+		db.Close()
+		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
 
-	initDB()
+	return db, nil
+}
 
-	mux := http.NewServeMux()
+func main() {
+	cfg, err := loadConfig(os.Args[1:], os.Getenv)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		log.Fatalf("Invalid configuration: %v", err)
+	}
 
-	// API routes
-	mux.HandleFunc("GET /api/runs", handleListRuns)
-	mux.HandleFunc("POST /api/runs/start", handleStartRun)
-	mux.HandleFunc("POST /api/runs/stop", handleStopRun)
-	mux.HandleFunc("POST /api/readings", handlePostReading)
-	mux.HandleFunc("GET /api/runs/{id}/data", handleGetRunData)
-	mux.HandleFunc("DELETE /api/runs/{id}", handleDeleteRun)
-	mux.HandleFunc("DELETE /api/runs", handleDeleteAllRuns)
+	db, err := openDB(cfg.DBPath)
+	if err != nil {
+		log.Fatalf("Failed to connect to SQLite: %v", err)
+	}
+	defer db.Close()
 
-	// Serve frontend files from ./static
-	mux.Handle("GET /", http.FileServer(http.Dir("./static")))
+	if err := initDB(db); err != nil {
+		log.Fatalf("Failed to initialize DB: %v", err)
+	}
 
-	srv := &http.Server{
-		Addr:              ":8080",
-		Handler:           mux,
+	if info, err := os.Stat(cfg.StaticDir); err != nil || !info.IsDir() {
+		logf("[WARN] Static directory %q not found; frontend assets will return 404", cfg.StaticDir)
+	}
+
+	server := &Server{db: db}
+	httpSrv := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           server.routes(cfg.StaticDir),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
-	logf("Server listening on http://0.0.0.0:8080")
-	log.Fatal(srv.ListenAndServe())
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		logf("Server listening on %s (db=%s, static=%s)", cfg.Addr, cfg.DBPath, cfg.StaticDir)
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			log.Fatalf("HTTP server error: %v", err)
+		}
+	case <-ctx.Done():
+		logf("Shutdown signal received; stopping HTTP server...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			logf("[WARN] Graceful HTTP shutdown error: %v", err)
+		}
+		logf("Server stopped cleanly.")
+	}
 }
 
-func initDB() {
+func (s *Server) routes(staticDir string) http.Handler {
+	mux := http.NewServeMux()
+
+	// API routes
+	mux.HandleFunc("GET /api/runs", s.handleListRuns)
+	mux.HandleFunc("POST /api/runs/start", s.handleStartRun)
+	mux.HandleFunc("POST /api/runs/stop", s.handleStopRun)
+	mux.HandleFunc("POST /api/readings", s.handlePostReading)
+	mux.HandleFunc("GET /api/runs/{id}/data", s.handleGetRunData)
+	mux.HandleFunc("DELETE /api/runs/{id}", s.handleDeleteRun)
+	mux.HandleFunc("DELETE /api/runs", s.handleDeleteAllRuns)
+
+	// Serve frontend files from staticDir
+	mux.Handle("GET /", http.FileServer(http.Dir(staticDir)))
+
+	return mux
+}
+
+func initDB(db *sql.DB) error {
 	schema := `
 	PRAGMA journal_mode=WAL;
 	PRAGMA foreign_keys=ON;
@@ -127,21 +222,29 @@ func initDB() {
 	);
 	`
 	if _, err := db.Exec(schema); err != nil {
-		log.Fatalf("Failed to initialize DB: %v", err)
+		return fmt.Errorf("create schema: %w", err)
 	}
 
 	// Safely migrate existing tables that predate capacity/energy columns
-	ensureColumn("readings", "capacity_mah", "REAL")
-	ensureColumn("readings", "energy_mwh", "REAL")
+	if err := ensureColumn(db, "readings", "capacity_mah", "REAL"); err != nil {
+		return err
+	}
+	if err := ensureColumn(db, "readings", "energy_mwh", "REAL"); err != nil {
+		return err
+	}
 
 	// Guarantee idx_readings_run_time is a true UNIQUE index (handles upgrades from older non-unique DBs)
-	ensureUniqueReadingsIndex()
+	if err := ensureUniqueReadingsIndex(db); err != nil {
+		return err
+	}
+
+	return nil
 }
 
-func ensureColumn(table, column, colType string) {
+func ensureColumn(db *sql.DB, table, column, colType string) error {
 	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
 	if err != nil {
-		log.Fatalf("Failed to inspect table %s: %v", table, err)
+		return fmt.Errorf("inspect table %s: %w", table, err)
 	}
 
 	found := false
@@ -153,7 +256,7 @@ func ensureColumn(table, column, colType string) {
 		var pk int
 		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &pk); err != nil {
 			rows.Close()
-			log.Fatalf("Failed to scan table_info for %s: %v", table, err)
+			return fmt.Errorf("scan table_info for %s: %w", table, err)
 		}
 		if name == column {
 			found = true
@@ -161,22 +264,23 @@ func ensureColumn(table, column, colType string) {
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		log.Fatalf("Failed iterating table_info for %s: %v", table, err)
+		return fmt.Errorf("iterate table_info for %s: %w", table, err)
 	}
 	// Explicitly release the single DB connection before running ALTER TABLE
 	rows.Close()
 
 	if found {
-		return
+		return nil
 	}
 
 	if _, err := db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, colType)); err != nil {
-		log.Fatalf("Failed to add column %s.%s: %v", table, column, err)
+		return fmt.Errorf("add column %s.%s: %w", table, column, err)
 	}
 	logf("[DB] Migrated table %s: added column %s", table, column)
+	return nil
 }
 
-func ensureUniqueReadingsIndex() {
+func ensureUniqueReadingsIndex(db *sql.DB) error {
 	var indexSQL sql.NullString
 	err := db.QueryRow(`
 		SELECT sql FROM sqlite_master
@@ -184,15 +288,15 @@ func ensureUniqueReadingsIndex() {
 	).Scan(&indexSQL)
 
 	if err == nil && indexSQL.Valid && strings.Contains(strings.ToUpper(indexSQL.String), "UNIQUE") {
-		return
+		return nil
 	}
-	if err != nil && err != sql.ErrNoRows {
-		log.Fatalf("Failed to inspect index idx_readings_run_time: %v", err)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("inspect index idx_readings_run_time: %w", err)
 	}
 
 	tx, err := db.Begin()
 	if err != nil {
-		log.Fatalf("Failed to start index migration transaction: %v", err)
+		return fmt.Errorf("start index migration tx: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -203,23 +307,24 @@ func ensureUniqueReadingsIndex() {
 			SELECT MIN(id) FROM readings GROUP BY run_id, timestamp
 		)`)
 	if err != nil {
-		log.Fatalf("Failed to deduplicate readings: %v", err)
+		return fmt.Errorf("deduplicate readings: %w", err)
 	}
 	if removed, _ := res.RowsAffected(); removed > 0 {
 		logf("[DB] Removed %d duplicate reading(s) before creating UNIQUE index", removed)
 	}
 
 	if _, err := tx.Exec(`DROP INDEX IF EXISTS idx_readings_run_time`); err != nil {
-		log.Fatalf("Failed to drop old idx_readings_run_time: %v", err)
+		return fmt.Errorf("drop old idx_readings_run_time: %w", err)
 	}
 	if _, err := tx.Exec(`CREATE UNIQUE INDEX idx_readings_run_time ON readings(run_id, timestamp)`); err != nil {
-		log.Fatalf("Failed to create UNIQUE idx_readings_run_time: %v", err)
+		return fmt.Errorf("create UNIQUE idx_readings_run_time: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		log.Fatalf("Failed to commit index migration: %v", err)
+		return fmt.Errorf("commit index migration: %w", err)
 	}
 	logf("[DB] Verified UNIQUE index idx_readings_run_time on readings(run_id, timestamp)")
+	return nil
 }
 
 func writeJSONResponse(w http.ResponseWriter, status int, v any) {
@@ -234,9 +339,25 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, allowEmpty bool) (int, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	err := json.NewDecoder(r.Body).Decode(dst)
+	if err == nil {
+		return 0, nil
+	}
+	if allowEmpty && errors.Is(err, io.EOF) {
+		return 0, nil
+	}
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		return http.StatusRequestEntityTooLarge, errors.New("request body too large")
+	}
+	return http.StatusBadRequest, errors.New("invalid JSON")
+}
+
 // GET /api/runs
-func handleListRuns(w http.ResponseWriter, r *http.Request) {
-	rows, err := db.QueryContext(r.Context(), `
+func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.db.QueryContext(r.Context(), `
 		SELECT id, name, flashlight, battery, mode_label, ambient_temp_c, started_at, ended_at, notes
 		FROM runs ORDER BY started_at DESC`)
 	if err != nil {
@@ -266,10 +387,10 @@ func handleListRuns(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /api/runs/start
-func handleStartRun(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 	var req Run
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON")
+	if status, err := decodeJSONBody(w, r, &req, true); err != nil {
+		writeJSONError(w, status, err.Error())
 		return
 	}
 	if req.Name == "" {
@@ -278,7 +399,7 @@ func handleStartRun(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().Unix()
 
-	tx, err := db.BeginTx(r.Context(), nil)
+	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to start transaction")
 		return
@@ -313,9 +434,9 @@ func handleStartRun(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /api/runs/stop
-func handleStopRun(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().Unix()
-	res, err := db.ExecContext(r.Context(), `UPDATE runs SET ended_at = ? WHERE ended_at IS NULL`, now)
+	res, err := s.db.ExecContext(r.Context(), `UPDATE runs SET ended_at = ? WHERE ended_at IS NULL`, now)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -326,23 +447,19 @@ func handleStopRun(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /api/readings (called by ESP32)
-func handlePostReading(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handlePostReading(w http.ResponseWriter, r *http.Request) {
 	var rec Reading
-	if err := json.NewDecoder(r.Body).Decode(&rec); err != nil {
+	if status, err := decodeJSONBody(w, r, &rec, false); err != nil {
 		logf("[HTTP] JSON decode error from %s: %v", r.RemoteAddr, err)
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON")
+		writeJSONError(w, status, err.Error())
 		return
 	}
 
-	raw_json, _ := json.Marshal(rec)
-	// DEBUG: Low raw JSON data before writing to DB
-	logf("[HTTP] RAW JSON received: %s", raw_json)
-
 	var activeRunID int64
-	err := db.QueryRowContext(r.Context(), `
+	err := s.db.QueryRowContext(r.Context(), `
 		SELECT id FROM runs WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1`,
 	).Scan(&activeRunID)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		logf("[HTTP] Rejected reading from %s: no active run", r.RemoteAddr)
 		writeJSONError(w, http.StatusConflict, "no active run; start a run before logging readings")
 		return
@@ -357,7 +474,7 @@ func handlePostReading(w http.ResponseWriter, r *http.Request) {
 		rec.Timestamp = time.Now().Unix()
 	}
 
-	res, err := db.ExecContext(r.Context(), `
+	res, err := s.db.ExecContext(r.Context(), `
 		INSERT INTO readings (run_id, timestamp, lux, temp_c, voltage_v, current_ma, capacity_mah, energy_mwh)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(run_id, timestamp) DO NOTHING`,
@@ -380,7 +497,7 @@ func handlePostReading(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	logf("[Run %d] V: %s | I: %s | Lux: %s | Temp: %s | Capacity: %s | Engergy: %s",
+	logf("[Run %d] V: %s | I: %s | Lux: %s | Temp: %s | Capacity: %s | Energy: %s",
 		activeRunID,
 		fmtOpt(rec.VoltageV, "%.3fV"),
 		fmtOpt(rec.CurrentMA, "%.2fmA"),
@@ -397,21 +514,21 @@ func handlePostReading(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET /api/runs/{id}/data (supports optional ?since=<unix_timestamp>)
-func handleGetRunData(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleGetRunData(w http.ResponseWriter, r *http.Request) {
 	runID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
+	if err != nil || runID <= 0 {
 		writeJSONError(w, http.StatusBadRequest, "invalid run id")
 		return
 	}
 
 	var run Run
-	err = db.QueryRowContext(r.Context(), `
+	err = s.db.QueryRowContext(r.Context(), `
 		SELECT id, name, flashlight, battery, mode_label, ambient_temp_c, started_at, ended_at, notes
 		FROM runs WHERE id = ?`, runID).Scan(
 		&run.ID, &run.Name, &run.Flashlight, &run.Battery,
 		&run.ModeLabel, &run.AmbientTempC, &run.StartedAt, &run.EndedAt, &run.Notes,
 	)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		writeJSONError(w, http.StatusNotFound, "run not found")
 		return
 	} else if err != nil {
@@ -435,7 +552,7 @@ func handleGetRunData(w http.ResponseWriter, r *http.Request) {
 	}
 	query += ` ORDER BY timestamp ASC`
 
-	rows, err := db.QueryContext(r.Context(), query, args...)
+	rows, err := s.db.QueryContext(r.Context(), query, args...)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -466,14 +583,14 @@ func handleGetRunData(w http.ResponseWriter, r *http.Request) {
 }
 
 // DELETE /api/runs/{id}
-func handleDeleteRun(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeJSONError(w, http.StatusBadRequest, "invalid run id")
 		return
 	}
 
-	tx, err := db.BeginTx(r.Context(), nil)
+	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to start transaction")
 		return
@@ -482,7 +599,7 @@ func handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 
 	var endedAt sql.NullInt64
 	err = tx.QueryRowContext(r.Context(), `SELECT ended_at FROM runs WHERE id = ?`, id).Scan(&endedAt)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		writeJSONError(w, http.StatusNotFound, "run not found")
 		return
 	}
@@ -515,8 +632,8 @@ func handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 }
 
 // DELETE /api/runs
-func handleDeleteAllRuns(w http.ResponseWriter, r *http.Request) {
-	tx, err := db.BeginTx(r.Context(), nil)
+func (s *Server) handleDeleteAllRuns(w http.ResponseWriter, r *http.Request) {
+	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to start transaction")
 		return
