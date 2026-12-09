@@ -50,7 +50,15 @@ void NetworkManager::init() {
 void NetworkManager::update() {
   ArduinoOTA.handle();
 
-  if (WiFi.status() != WL_CONNECTED && millis() % 10000 < 50) {
-    WiFi.reconnect();
+  static unsigned long lastReconnectAttempt = 0;
+  const unsigned long RECONNECT_INTERVAL_MS = 10000;
+
+  if (WiFi.status() != WL_CONNECTED) {
+    unsigned long now = millis();
+    if (now - lastReconnectAttempt >= RECONNECT_INTERVAL_MS) {
+      lastReconnectAttempt = now;
+      Serial.println("[WiFi] Disconnected — attempting reconnect...");
+      WiFi.reconnect();
+    }
   }
 }

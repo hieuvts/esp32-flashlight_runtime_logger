@@ -7,13 +7,13 @@
 #include "secrets.h"
 
 #ifndef BACKEND_URL
-#define BACKEND_URL "http://:8080/api/readings"
+#error "BACKEND_URL must be defined in include/secrets.h (see secrets.h.example)"
 #endif
 
 namespace {
   const unsigned long OFFLINE_COOLDOWN_MS = 5000;
   const unsigned long NO_RUN_COOLDOWN_MS  = 2000;
-  const uint16_t HTTP_TIMEOUT_MS          = 600;
+  const uint16_t HTTP_TIMEOUT_MS          = 400;
   const size_t MAX_BUFFER_CAPACITY        = 1800; // ~30 minutes at 1 Hz (~36 KB RAM)
   const size_t MAX_DRAIN_PER_CYCLE        = 5;    // Catch-up rate: send up to 5 buffered items/sec
 
@@ -52,9 +52,10 @@ namespace {
     serializeJson(doc, jsonPayload);
 
     HTTPClient http;
+    http.setConnectTimeout(HTTP_TIMEOUT_MS); // Max wait to open TCP connection (e.g. backend PC offline/unreachable)
+    http.setTimeout(HTTP_TIMEOUT_MS);        // Max wait for HTTP response data after TCP connection succeeds
     http.begin(BACKEND_URL);
     http.addHeader("Content-Type", "application/json");
-    http.setTimeout(400);
 
     int httpCode = http.POST(jsonPayload);
     String responseBody = (httpCode == 201) ? http.getString() : String();
