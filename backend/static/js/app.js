@@ -109,7 +109,9 @@ function smoothSeries(points, windowSec) {
 
 class TelemetryApp {
   constructor() {
-    this.pollInterval = null;
+    this.eventSource = null;
+    this.sseConnectedOnce = false;
+    this.switchToken = 0;
     this.bannerTimer = null;
     this.runs = [];
     this.activeRunId = null;
@@ -164,7 +166,7 @@ class TelemetryApp {
     });
 
     this.bindEvents();
-    this.loadRuns();
+    this.loadRuns().then(() => this.connectEvents());
   }
 
   bindEvents() {
@@ -185,6 +187,62 @@ class TelemetryApp {
     this.smoothSelect.addEventListener('change', () => this.renderChart());
     this.resetZoomBtn.addEventListener('click', () => this.chart.resetZoom());
     this.exportCsvBtn.addEventListener('click', () => this.exportCsv());
+
+    window.addEventListener('beforeunload', () => {
+      if (this.eventSource) {
+        this.eventSource.close();
+      }
+    });
+  }
+
+  connectEvents() {
+    if (typeof EventSource === 'undefined') return;
+    if (this.eventSource) {
+      this.eventSource.close();
+    }
+
+    const es = new EventSource(`${baseURL}/api/events`);
+    this.eventSource = es;
+
+    es.onopen = () => {
+      if (this.sseConnectedOnce) {
+        // Reconnected after a server restart or brief disconnect: catch up any missed points
+        this.fetchRunData(true);
+      }
+      this.sseConnectedOnce = true;
+    };
+
+    es.addEventListener('reading', (e) => {
+      try {
+        const { run_id: runId, reading } = JSON.parse(e.data);
+        if (!reading || String(runId) !== String(this.activeRunId) || !this.currentRun) {
+          return;
+        }
+        if (reading.timestamp > this.lastTimestamp) {
+          this.rawReadings.push(reading);
+          this.lastTimestamp = reading.timestamp;
+          if (isValidNum(reading.temp_c) && reading.temp_c > this.peakTemp) {
+            this.peakTemp = reading.temp_c;
+          }
+          this.renderStats(reading, this.peakTemp, this.currentRun.started_at);
+          this.renderChart();
+        }
+      } catch (err) {
+        console.error('Failed to handle SSE reading:', err);
+      }
+    });
+
+    es.addEventListener('runs_changed', (e) => {
+      try {
+        const payload = JSON.parse(e.data || '{}');
+        if (payload.action === 'started' && payload.run_id) {
+          this.activeRunId = payload.run_id;
+        }
+      } catch (_) {
+        // ignore parse error; still refresh runs list
+      }
+      this.loadRuns();
+    });
   }
 
   hasActiveRun() {
@@ -328,14 +386,14 @@ class TelemetryApp {
 
   async loadRuns() {
     try {
-      const res = await fetch(`${baseURL}/api/runs`);
+      const res = await fetch(`${baseURL}/api/runs`, { cache: 'no-store' });
       if (!res.ok) throw new Error(await this.readErrorMessage(res));
       const runs = await res.json();
       this.runs = Array.isArray(runs) ? runs : [];
 
       this.runSelect.innerHTML = '';
       if (this.runs.length === 0) {
-        clearInterval(this.pollInterval);
+        this.switchToken++;
         this.runSelect.innerHTML = '<option value="">No runs found</option>';
         this.activeRunId = null;
         this.currentRun = null;
@@ -371,8 +429,8 @@ class TelemetryApp {
   }
 
   async switchRun(runId) {
+    const token = ++this.switchToken;
     this.activeRunId = runId;
-    clearInterval(this.pollInterval);
 
     this.currentRun = null;
     this.rawReadings = [];
@@ -380,21 +438,20 @@ class TelemetryApp {
     this.peakTemp = -Infinity;
     this.chart.resetZoom();
 
-    await this.fetchRunData(false);
-    if (this.currentRun && this.currentRun.ended_at === null) {
-      this.pollInterval = setInterval(() => this.fetchRunData(true), 2000);
-    }
+    await this.fetchRunData(false, token);
   }
 
-  async fetchRunData(incremental = false) {
+  async fetchRunData(incremental = false, expectedToken = this.switchToken) {
     if (!this.activeRunId) return;
 
     try {
       const sinceQuery = incremental && this.lastTimestamp > 0 ? `?since=${this.lastTimestamp}` : '';
-      const res = await fetch(`${baseURL}/api/runs/${this.activeRunId}/data${sinceQuery}`);
-      if (!res.ok) return;
+      const res = await fetch(`${baseURL}/api/runs/${this.activeRunId}/data${sinceQuery}`, { cache: 'no-store' });
+      if (!res.ok || expectedToken !== this.switchToken) return;
 
       const { run, readings } = await res.json();
+      if (expectedToken !== this.switchToken) return;
+
       this.currentRun = run;
       const runIdx = this.runs.findIndex((r) => r.id === run.id);
       if (runIdx !== -1) {
@@ -424,10 +481,6 @@ class TelemetryApp {
         const latest = this.rawReadings[this.rawReadings.length - 1];
         this.renderStats(latest, this.peakTemp, run.started_at);
         this.renderChart();
-      }
-
-      if (run.ended_at !== null) {
-        clearInterval(this.pollInterval);
       }
     } catch (err) {
       console.error('Error fetching run data:', err);

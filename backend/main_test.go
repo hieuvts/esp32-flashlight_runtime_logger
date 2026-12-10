@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // newTestHandler creates an isolated temporary SQLite database and HTTP handler for a single test.
@@ -29,7 +32,10 @@ func newTestHandler(t *testing.T) (http.Handler, *sql.DB) {
 		t.Fatalf("initDB failed: %v", err)
 	}
 
-	srv := &Server{db: db}
+	srv := &Server{db: db, broker: newEventBroker()}
+	t.Cleanup(func() {
+		srv.broker.closeAll()
+	})
 	return srv.routes(t.TempDir()), db
 }
 
@@ -470,5 +476,127 @@ func TestLoadConfig(t *testing.T) {
 	}
 	if cfg.Addr != ":7070" || cfg.DBPath != "flag.db" || cfg.StaticDir != "/tmp/static" {
 		t.Fatalf("unexpected flag config: %+v", cfg)
+	}
+}
+
+type syncSSERecorder struct {
+	mu      sync.Mutex
+	header  http.Header
+	status  int
+	buf     bytes.Buffer
+	flushed chan struct{}
+}
+
+func newSyncSSERecorder() *syncSSERecorder {
+	return &syncSSERecorder{
+		header:  make(http.Header),
+		flushed: make(chan struct{}, 16),
+	}
+}
+
+func (r *syncSSERecorder) Header() http.Header { return r.header }
+
+func (r *syncSSERecorder) WriteHeader(code int) {
+	r.mu.Lock()
+	r.status = code
+	r.mu.Unlock()
+}
+
+func (r *syncSSERecorder) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.buf.Write(p)
+}
+
+func (r *syncSSERecorder) Flush() {
+	select {
+	case r.flushed <- struct{}{}:
+	default:
+	}
+}
+
+func (r *syncSSERecorder) waitFor(t *testing.T, substr string) string {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		r.mu.Lock()
+		s := r.buf.String()
+		r.mu.Unlock()
+		if strings.Contains(s, substr) {
+			return s
+		}
+		select {
+		case <-r.flushed:
+		case <-deadline:
+			t.Fatalf("timed out waiting for %q in SSE stream; got:\n%s", substr, s)
+		}
+	}
+}
+
+func TestSSEEvents(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "sse.db")
+	db, err := openDB(dbPath)
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	defer db.Close()
+	if err := initDB(db); err != nil {
+		t.Fatalf("initDB: %v", err)
+	}
+
+	broker := newEventBroker()
+	srv := &Server{db: db, broker: broker}
+	handler := srv.routes(t.TempDir())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sseReq := httptest.NewRequest(http.MethodGet, "/api/events", nil).WithContext(ctx)
+	sseRec := newSyncSSERecorder()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(sseRec, sseReq)
+	}()
+
+	// 1. Initial connection frame & headers
+	sseRec.waitFor(t, ": connected\n\n")
+	if ct := sseRec.Header().Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("Content-Type = %q, want text/event-stream", ct)
+	}
+
+	// 2. Starting a run publishes runs_changed
+	rec := doRequest(t, handler, http.MethodPost, "/api/runs/start", `{"name":"SSE Test"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("start run status = %d, want 201", rec.Code)
+	}
+	sseRec.waitFor(t, "event: runs_changed\n")
+
+	// 3. Posting a reading publishes reading (and duplicate does not emit another)
+	payload := `{"timestamp":1765000100,"voltage_v":4.05,"current_ma":350.0}`
+	rec = doRequest(t, handler, http.MethodPost, "/api/readings", payload)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("post reading status = %d, want 201", rec.Code)
+	}
+	out := sseRec.waitFor(t, "event: reading\n")
+	if !strings.Contains(out, `"voltage_v":4.05`) {
+		t.Fatalf("expected reading payload in SSE output, got:\n%s", out)
+	}
+
+	rec = doRequest(t, handler, http.MethodPost, "/api/readings", payload)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("duplicate reading status = %d, want 201", rec.Code)
+	}
+	if strings.Count(sseRec.waitFor(t, "event: reading\n"), "event: reading\n") != 1 {
+		t.Fatalf("expected duplicate reading NOT to emit a second SSE event")
+	}
+
+	// 4. broker.closeAll() closes open SSE handlers immediately for graceful shutdown
+	broker.closeAll()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("SSE handler did not exit after broker.closeAll()")
 	}
 }

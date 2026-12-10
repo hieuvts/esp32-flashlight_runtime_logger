@@ -15,13 +15,98 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-const maxJSONBodyBytes int64 = 64 << 10 // 64 KiB
+const (
+	maxJSONBodyBytes int64 = 64 << 10 // 64 KiB
+	maxSSEClients          = 32
+	sseClientBufSize       = 32
+)
+
+type sseEvent struct {
+	Name string
+	Data []byte
+}
+
+// eventBroker fans out live telemetry and run lifecycle events to SSE browser clients.
+// All publishes are strictly non-blocking so slow/stalled browsers never delay ESP32 ingestion or SQLite.
+type eventBroker struct {
+	mu      sync.RWMutex
+	clients map[chan sseEvent]struct{}
+	closed  bool
+}
+
+func newEventBroker() *eventBroker {
+	return &eventBroker{
+		clients: make(map[chan sseEvent]struct{}),
+	}
+}
+
+func (b *eventBroker) subscribe() (<-chan sseEvent, func(), bool) {
+	if b == nil {
+		return nil, nil, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.closed || len(b.clients) >= maxSSEClients {
+		return nil, nil, false
+	}
+
+	ch := make(chan sseEvent, sseClientBufSize)
+	b.clients[ch] = struct{}{}
+	unsubscribe := func() {
+		b.mu.Lock()
+		delete(b.clients, ch)
+		b.mu.Unlock()
+	}
+	return ch, unsubscribe, true
+}
+
+func (b *eventBroker) publish(name string, payload any) {
+	if b == nil {
+		return
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	evt := sseEvent{Name: name, Data: data}
+
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.closed {
+		return
+	}
+	for ch := range b.clients {
+		select {
+		case ch <- evt:
+		default:
+			// Drop event for stalled client rather than blocking the sender
+		}
+	}
+}
+
+func (b *eventBroker) closeAll() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	b.closed = true
+	for ch := range b.clients {
+		delete(b.clients, ch)
+		close(ch)
+	}
+}
 
 type Config struct {
 	Addr      string
@@ -52,7 +137,8 @@ type Reading struct {
 }
 
 type Server struct {
-	db *sql.DB
+	db     *sql.DB
+	broker *eventBroker
 }
 
 func logf(format string, args ...any) {
@@ -135,7 +221,10 @@ func main() {
 		logf("[WARN] Static directory %q not found; frontend assets will return 404", cfg.StaticDir)
 	}
 
-	server := &Server{db: db}
+	server := &Server{
+		db:     db,
+		broker: newEventBroker(),
+	}
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           server.routes(cfg.StaticDir),
@@ -164,6 +253,8 @@ func main() {
 		}
 	case <-ctx.Done():
 		logf("Shutdown signal received; stopping HTTP server...")
+		// Close open SSE streams immediately so httpSrv.Shutdown doesn't wait for browser tabs
+		server.broker.closeAll()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
@@ -177,6 +268,7 @@ func (s *Server) routes(staticDir string) http.Handler {
 	mux := http.NewServeMux()
 
 	// API routes
+	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/runs", s.handleListRuns)
 	mux.HandleFunc("POST /api/runs/start", s.handleStartRun)
 	mux.HandleFunc("POST /api/runs/stop", s.handleStopRun)
@@ -329,14 +421,70 @@ func ensureUniqueReadingsIndex(db *sql.DB) error {
 
 func writeJSONResponse(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+// GET /api/events (Server-Sent Events stream for live dashboard updates; never touches SQLite)
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSONError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
+	ch, unsubscribe, ok := s.broker.subscribe()
+	if !ok {
+		writeJSONError(w, http.StatusServiceUnavailable, "event stream unavailable")
+		return
+	}
+	defer unsubscribe()
+
+	// Disable the server's 15s WriteTimeout for this long-lived SSE connection
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	if _, err := fmt.Fprint(w, ": connected\n\n"); err != nil {
+		return
+	}
+	flusher.Flush()
+
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case evt, open := <-ch:
+			if !open {
+				return
+			}
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", evt.Name, evt.Data); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-keepalive.C:
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, allowEmpty bool) (int, error) {
@@ -430,6 +578,7 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 	req.ID, _ = res.LastInsertId()
 	req.StartedAt = now
 	logf("[Run %d] Started: %s (%s / %s)", req.ID, req.Name, req.Flashlight, req.ModeLabel)
+	s.broker.publish("runs_changed", map[string]any{"action": "started", "run_id": req.ID})
 	writeJSONResponse(w, http.StatusCreated, req)
 }
 
@@ -443,6 +592,9 @@ func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
 	}
 	affected, _ := res.RowsAffected()
 	logf("[Run] Stopped %d active run(s)", affected)
+	if affected > 0 {
+		s.broker.publish("runs_changed", map[string]any{"action": "stopped"})
+	}
 	writeJSONResponse(w, http.StatusOK, map[string]any{"stopped_runs": affected, "ended_at": now})
 }
 
@@ -508,6 +660,11 @@ func (s *Server) handlePostReading(w http.ResponseWriter, r *http.Request) {
 		fmtOpt(rec.CapacityMAh, "%.3fmAh"),
 		fmtOpt(rec.EnergyMWh, "%.3fmWh"),
 	)
+
+	s.broker.publish("reading", map[string]any{
+		"run_id":  activeRunID,
+		"reading": rec,
+	})
 
 	writeJSONResponse(w, http.StatusCreated, map[string]any{
 		"status":         "ok",
@@ -631,6 +788,7 @@ func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	logf("[Run %d] Deleted", id)
+	s.broker.publish("runs_changed", map[string]any{"action": "deleted", "run_id": id})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -672,5 +830,6 @@ func (s *Server) handleDeleteAllRuns(w http.ResponseWriter, r *http.Request) {
 	}
 
 	logf("[Run] Deleted all runs and readings")
+	s.broker.publish("runs_changed", map[string]any{"action": "deleted_all"})
 	w.WriteHeader(http.StatusNoContent)
 }
