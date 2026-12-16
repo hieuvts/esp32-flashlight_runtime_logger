@@ -5,9 +5,9 @@
 #include <BH1750.h>
 #include <INA226.h>
 
-#define PIN_I2C_SDA 14
-#define PIN_I2C_SCL 15
-#define PIN_DS18B20 2
+#define PIN_I2C_SDA 21
+#define PIN_I2C_SCL 22
+#define PIN_DS18B20 4
 
 namespace {
   const float SHUNT_OHM       = 0.100f;

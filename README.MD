@@ -1,32 +1,33 @@
 # Flashlight Test Bench Logger
 
-A small ESP32-based logger for flashlight testing. It measures battery current and voltage, head temperature, and ambient light, and serves the readings over Wi-Fi.
+An ESP32 + Go/SQLite telemetry logger and live web dashboard for flashlight runtime and thermal testing. It measures battery voltage and current (integrating `mAh` and `mWh`), head temperature, and relative light output (`lux`), streaming 1 Hz readings over Wi-Fi.
 
 ## Hardware
 
-**Board: AI-Thinker ESP32-CAM**, used **without** an SD card and **without** the camera module. Only the ESP32 itself and its GPIO pins are used.
+**Board: DOIT ESP32 DevKit V1 (`ESP32-WROOM-32`)** *(migrated from an earlier AI-Thinker ESP32-CAM setup to use dedicated, non-strapping sensor pins)*.
 
-| Sensor  | Measures                    | Interface | Address / Pin |
-|---------|-----------------------------|-----------|---------------|
-| INA226  | Battery voltage and current | I2C       | `0x40`        |
-| BH1750  | Light level (lux)           | I2C       | `0x23`        |
-| DS18B20 | Temperature                 | 1-Wire    | GPIO2         |
+| Component | Function | Interface | Address / Pin |
+|-----------|----------|-----------|---------------|
+| INA226 | Battery voltage & current | I2C | `0x40` |
+| BH1750 | Light level (`lux`) | I2C | `0x23` |
+| DS18B20 | Head temperature (`°C`) | 1-Wire | `GPIO4` |
+| Onboard Blue LED | Boot & sensor fault status | Digital | `GPIO2` (active-HIGH) |
 
-### Pin mapping
+### Pin mapping (`firmware/src/sensors.cpp` & `status_led.cpp`)
 
 ```cpp
-#define PIN_I2C_SDA 14
-#define PIN_I2C_SCL 15
-#define PIN_DS18B20 2
+#define PIN_I2C_SDA 21
+#define PIN_I2C_SCL 22
+#define PIN_DS18B20 4
+// Onboard status LED: GPIO2 (active-HIGH)
 ```
 
-| Signal  | GPIO |
-|---------|------|
-| I2C SDA | 14   |
-| I2C SCL | 15   |
-| DS18B20 | 2    |
-
-Since no SD card is used, GPIO2, GPIO14 and GPIO15 are free for these sensors. Note that `GPIO2` is an ESP32-CAM boot-strapping pin: if wired UART flashing fails while `IO0` is grounded, temporarily disconnect the DS18B20 data/pull-up line (OTA updates are unaffected).
+| Signal | GPIO |
+|--------|------|
+| I2C SDA | `GPIO21` |
+| I2C SCL | `GPIO22` |
+| DS18B20 (1-Wire) | `GPIO4` |
+| Status LED (Blue) | `GPIO2` |
 
 ### Sensor settings
 
@@ -35,22 +36,21 @@ const float SHUNT_OHM     = 0.100f;  // 0.1 ohm (R100) shunt on the INA226 modul
 const float MAX_CURRENT_A = 0.790f;  // upper limit for this shunt (~82 mV max drop)
 ```
 
-With the stock R100 shunt, the INA226 can only measure up to about 0.8 A. For higher currents, replace the shunt (for example with 0.01 ohm) and update `SHUNT_OHM` and `MAX_CURRENT_A` accordingly.
+With the stock `R100` shunt, the INA226 measures up to ~0.79 A. For higher currents, replace the shunt resistor (for example with `0.010 Ω` / `R010`) and update `SHUNT_OHM` and `MAX_CURRENT_A` accordingly.
 
 ### Wiring notes
 
-- Power all sensors from the 3.3 V pin.
-- DS18B20: needs a 4.7 kOhm pull-up between DATA and 3.3 V (skip it if your module already has one).
-- Keep the high-current path (battery, shunt, flashlight) on short, thick wires and off the breadboard.
-- Connect the logic ground to the battery negative terminal with its own wire.
+- Power all sensors from the **`3V3`** pin (ESP32 GPIOs are strictly **3.3 V logic**, not 5 V tolerant — do not feed 5 V data lines from `VIN` into a GPIO).
+- DS18B20 requires a `4.7 kΩ` pull-up resistor between `DATA` (`GPIO4`) and `3.3 V` (skip if using a breakout module that already includes one).
+- Keep the high-current path (battery, INA226 shunt, flashlight) on short, thick wires and off the breadboard.
+- Connect ESP32 `GND` to the battery negative terminal with its own dedicated ground wire.
 
 ## Prerequisites
 
 ### Hardware
-- **AI-Thinker ESP32-CAM** (camera module and SD card are not required)
-- **INA226**, **BH1750**, and **DS18B20** sensors (plus a 4.7 kOhm pull-up resistor for DS18B20 if your module does not include one)
-- **5 V power supply** for normal operation
-- **USB-to-TTL serial adapter** (e.g., CH340 or FTDI) for the initial wired firmware flash
+- **ESP32-WROOM-32 development board** (DOIT ESP32 DevKit V1 or compatible `esp32dev` board)
+- **INA226**, **BH1750**, and **DS18B20** sensors (plus a `4.7 kΩ` pull-up resistor if needed)
+- **5 V power supply** (via Micro-USB or `VIN`)
 
 ### Software
 - **[Go](https://go.dev/)** (matching `backend/go.mod`; no C compiler / CGO required since the backend uses pure-Go SQLite)
@@ -60,13 +60,13 @@ With the stock R100 shunt, the INA226 can only measure up to about 0.8 A. For hi
 
 ### 1. Configure Wi-Fi and backend URL
 
-Copy the example secrets template to `esp32cam/include/secrets.h`:
+Copy the example secrets template to `firmware/include/secrets.h`:
 
 ```bash
-cp esp32cam/include/secrets.h.example esp32cam/include/secrets.h
+cp firmware/include/secrets.h.example firmware/include/secrets.h
 ```
 
-Edit `esp32cam/include/secrets.h` and set your Wi-Fi credentials and the LAN IP of the machine running the Go backend:
+Edit `firmware/include/secrets.h` with your Wi-Fi credentials and the LAN IP of the machine running the Go backend:
 
 ```cpp
 #define WIFI_SSID   "your-wifi-ssid"
@@ -74,11 +74,11 @@ Edit `esp32cam/include/secrets.h` and set your Wi-Fi credentials and the LAN IP 
 #define BACKEND_URL "http://192.168.1.10:8080/api/readings"
 ```
 
-`secrets.h` is gitignored — do not commit real credentials to a public repository.
+`secrets.h` is gitignored — never commit real credentials to a public repository.
 
 ### 2. Start the Go backend
 
-Run the server from inside the `backend/` directory (so `flashlight.db` and `./static` resolve cleanly):
+Run the server from inside the `backend/` directory (so `./flashlight.db` and `./static` resolve cleanly):
 
 ```bash
 cd backend
@@ -89,38 +89,32 @@ The server listens on `http://0.0.0.0:8080` and automatically initializes `flash
 
 ### 3. Build and flash the ESP32 firmware
 
-Open the `esp32cam/` folder in VS Code with PlatformIO (or run `pio` from inside `esp32cam/`).
+Open the `firmware/` folder in VS Code with PlatformIO (or run `pio` from inside `firmware/`):
 
-- **First-time wired flash (USB-to-TTL / CH340):**
-  1. Temporarily comment out `upload_protocol = espota` and `upload_port` in `esp32cam/platformio.ini` (and set `monitor_port` to your serial COM/tty port).
-  2. Connect `IO0` to `GND`, press reset, upload the firmware, then remove the `IO0` jumper and reset.
-  3. Watch the serial monitor (`115200` baud) to see the ESP32's IP address and sensor initialization logs. On boot, the onboard red status LED blinks **2x** if the INA226 initialized cleanly (**5x** if INA226 failed).
-- **Wireless OTA updates (after the first flash):**
-  1. Assign a static DHCP lease for the ESP32 on your router (recommended) and set that IP as `upload_port` in `esp32cam/platformio.ini` with `upload_protocol = espota`.
-  2. Power the ESP32 from a 5 V supply and upload over Wi-Fi without needing the CH340 wiring.
+- **Compile check:** `pio run` (outputs `firmware/.pio/build/esp32dev/firmware.bin`).
+- **Wired flash:** By default, `firmware/platformio.ini` is configured for serial upload (`115200` baud monitor). On boot, the onboard blue status LED (`GPIO2`) blinks **2x** if the INA226 initialized cleanly (**5x** if INA226 failed); during runtime it blinks **1x** every 10 s when all sensors are healthy, or **2x** every 10 s if any sensor is missing.
+- **Wireless OTA updates (after initial flash):** Assign a static DHCP lease for the ESP32 on your router, then uncomment `upload_protocol = espota`, `upload_port = <esp32-ip>`, and `upload_flags` in `firmware/platformio.ini`.
+
+> **Board Quirk & Initial Flashing Note (Current DevKit V1 Unit):**
+> Currently this specific ESP32-WROOM-32 board runs **ESPHome** firmware, working flawlessly over Wi-Fi and ESPHome OTA, but has not been flashable via an external CH340 UART adapter (tested wired to both `TX0/RX0` and `TX2/RX2`, and powered from both `VIN` 5 V and `3V3`).
+> - *Why external CH340 fails on DevKit V1:* The board already has an onboard USB-to-UART chip wired to `TX0`/`RX0` (`GPIO1`/`GPIO3`) that contends with an external adapter on `RX0`, and the ESP32 ROM bootloader ignores `TX2`/`RX2`.
+> - *How to move from ESPHome to this PlatformIO firmware:* Either flash through the board's **Micro-USB** port with a data cable (holding `BOOT` during `Connecting...`), or double-check `WIFI_SSID`/`WIFI_PASS` in `firmware/include/secrets.h`, run `pio run`, and upload `firmware/.pio/build/esp32dev/firmware.bin` once via ESPHome's built-in web OTA updater (`http://<board-ip>/` with `web_server:` enabled). Once it reboots into this firmware, `ArduinoOTA` takes over for direct wireless uploads from PlatformIO.
 
 ### 4. Start and stop a logging run
 
-The backend only stores incoming readings while a run is active (`ended_at IS NULL`).
+The backend only records incoming readings while a run is active (`ended_at IS NULL`).
 
-Start a new run:
+- **From the Web UI (recommended):** Open `http://localhost:8080`, click **+ New Run**, fill in the flashlight/battery/mode details, and click **Start Run**. Charts update live via Server-Sent Events (`GET /api/events`). Click **Stop Run** when finished.
+- **From the CLI (`curl`):**
+  ```bash
+  curl -X POST http://localhost:8080/api/runs/start \
+    -H "Content-Type: application/json" \
+    -d '{"name":"High Mode Test","flashlight":"Convoy S2+","battery":"18650 3500mAh","mode_label":"High","ambient_temp_c":25.0}'
 
-```bash
-curl -X POST http://localhost:8080/api/runs/start \
-  -H "Content-Type: application/json" \
-  -d '{"name":"High Mode Test","flashlight":"Convoy S2+","battery":"18650 3500mAh","mode_label":"High","ambient_temp_c":25.0}'
-```
-
-Open `http://localhost:8080` to watch live voltage, current, capacity, energy, lux, and temperature charts (with zoom, smoothing, interval averaging, and CSV export).
-
-Stop the active run when finished:
-
-```bash
-curl -X POST http://localhost:8080/api/runs/stop
-```
+  curl -X POST http://localhost:8080/api/runs/stop
+  ```
 
 ## Troubleshooting
 
-- **DS18B20 not detected or dropping out:** check the data line first. With the sensor idle and powered, DATA should sit near 3.3 V. Loose Dupont or breadboard contacts are a common cause of intermittent failures.
-- **Current reads too low or maxes out:** the shunt limit is about 0.8 A for R100; see "Sensor settings" above.
-- **Do not initialize `SD_MMC`:** it would claim GPIO2, GPIO14, and GPIO15 used by the sensors.
+- **DS18B20 not detected or dropping out:** Check the `GPIO4` data line and `4.7 kΩ` pull-up first. With the sensor idle and powered at `3.3 V`, `DATA` should measure ~3.3 V. Loose breadboard or Dupont contacts are the most common cause of intermittent `-127 °C` dropouts.
+- **Current reads too low or maxes out near `0.8 A`:** The stock `R100` (`0.100 Ω`) shunt saturates around `0.79 A`; see **Sensor settings** above.

@@ -26,7 +26,7 @@ npm-debug.log*
 # ESP32 Firmware secrets & build artifacts
 **/secrets.h
 **/.pio/
-esp32cam/build/
+firmware/build/
 
 # OS & Editor clutter
 .DS_Store

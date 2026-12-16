@@ -2,9 +2,9 @@
 #include <Arduino.h>
 
 namespace {
-  const uint8_t PIN_RED_LED = 33; // AI-Thinker ESP32-CAM onboard red LED
-  const uint8_t LED_ON      = LOW;  // Active-LOW
-  const uint8_t LED_OFF     = HIGH;
+  const uint8_t PIN_STATUS_LED = 2; // DOIT ESP32 DevKit V1 onboard blue LED
+  const uint8_t LED_ON         = HIGH; // Active-HIGH
+  const uint8_t LED_OFF        = LOW;
 
   const unsigned long NORMAL_INTERVAL_MS = 10000; // 10s (change to 60000 for 1 min)
   const unsigned long FAULT_INTERVAL_MS  = 10000; // 10s when any sensor is missing
@@ -20,19 +20,19 @@ namespace {
 }
 
 void StatusLed::init() {
-  pinMode(PIN_RED_LED, OUTPUT);
-  digitalWrite(PIN_RED_LED, LED_OFF);
+  pinMode(PIN_STATUS_LED, OUTPUT);
+  digitalWrite(PIN_STATUS_LED, LED_OFF);
   lastCycleStart = millis();
   state = State::IDLE;
 }
 
 void StatusLed::blink(int count, int onMs, int offMs) {
-  digitalWrite(PIN_RED_LED, LED_OFF);
+  digitalWrite(PIN_STATUS_LED, LED_OFF);
 
   for (int i = 0; i < count; i++) {
-    digitalWrite(PIN_RED_LED, LED_ON);
+    digitalWrite(PIN_STATUS_LED, LED_ON);
     delay(onMs);
-    digitalWrite(PIN_RED_LED, LED_OFF);
+    digitalWrite(PIN_STATUS_LED, LED_OFF);
     if (i < count - 1) {
       delay(offMs);
     }
@@ -55,7 +55,7 @@ void StatusLed::update() {
       if (now - lastCycleStart >= interval) {
         lastCycleStart = now;
         stateTimestamp = now;
-        digitalWrite(PIN_RED_LED, LED_ON);
+        digitalWrite(PIN_STATUS_LED, LED_ON);
         state = State::BLINK1_ON;
       }
       break;
@@ -63,7 +63,7 @@ void StatusLed::update() {
 
     case State::BLINK1_ON:
       if (now - stateTimestamp >= BLINK_ON_MS) {
-        digitalWrite(PIN_RED_LED, LED_OFF);
+        digitalWrite(PIN_STATUS_LED, LED_OFF);
         stateTimestamp = now;
         state = sensorFault ? State::BLINK1_OFF : State::IDLE;
       }
@@ -71,7 +71,7 @@ void StatusLed::update() {
 
     case State::BLINK1_OFF:
       if (now - stateTimestamp >= BLINK_GAP_MS) {
-        digitalWrite(PIN_RED_LED, LED_ON);
+        digitalWrite(PIN_STATUS_LED, LED_ON);
         stateTimestamp = now;
         state = State::BLINK2_ON;
       }
@@ -79,7 +79,7 @@ void StatusLed::update() {
 
     case State::BLINK2_ON:
       if (now - stateTimestamp >= BLINK_ON_MS) {
-        digitalWrite(PIN_RED_LED, LED_OFF);
+        digitalWrite(PIN_STATUS_LED, LED_OFF);
         state = State::IDLE;
       }
       break;

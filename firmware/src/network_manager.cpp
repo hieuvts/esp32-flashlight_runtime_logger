@@ -39,7 +39,7 @@ void NetworkManager::init() {
     Serial.println("\n[WiFi] Connection timeout. Retrying in background.");
   }
 
-  ArduinoOTA.setHostname("esp32cam-flashlight");
+  ArduinoOTA.setHostname("esp32-flashlight");
   ArduinoOTA.onStart([]() { Serial.println("[OTA] Firmware update starting..."); });
   ArduinoOTA.onEnd([]()   { Serial.println("\n[OTA] Update complete. Rebooting..."); });
   ArduinoOTA.onError([](ota_error_t error) { Serial.printf("[OTA] Error[%u]\n", error); });

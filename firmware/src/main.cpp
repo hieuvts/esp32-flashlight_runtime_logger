@@ -12,7 +12,7 @@ void setup() {
   ConsoleLogger::init(115200);
   ConsoleLogger::printBanner();
 
-  StatusLed::init(); // Keep red LED off during boot
+  StatusLed::init(); // Keep status LED off during boot
 
   Serial.println("[Boot] Pausing 5s before Wi-Fi initialization...");
   delay(5000);
@@ -25,10 +25,10 @@ void setup() {
   Sensors::init();
   HttpService::init();
   if (Sensors::isInaReady()) {
-    Serial.println("[Boot] INA226 OK — signaling ready (red LED x2)...");
+    Serial.println("[Boot] INA226 OK — signaling ready (status LED x2)...");
     StatusLed::blink(2);
   } else {
-    Serial.println("[Boot] INA226 FAILED — signaling error (red LED x5)...");
+    Serial.println("[Boot] INA226 FAILED — signaling error (status LED x5)...");
     StatusLed::blink(5);
   }
 
