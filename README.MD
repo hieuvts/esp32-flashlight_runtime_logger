@@ -38,12 +38,44 @@ const float MAX_CURRENT_A = 0.790f;  // upper limit for this shunt (~82 mV max d
 
 With the stock `R100` shunt, the INA226 measures up to ~0.79 A. For higher currents, replace the shunt resistor (for example with `0.010 Ω` / `R010`) and update `SHUNT_OHM` and `MAX_CURRENT_A` accordingly.
 
-### Wiring notes
+### Step-by-step wiring guide
 
-- Power all sensors from the **`3V3`** pin (ESP32 GPIOs are strictly **3.3 V logic**, not 5 V tolerant — do not feed 5 V data lines from `VIN` into a GPIO).
-- DS18B20 requires a `4.7 kΩ` pull-up resistor between `DATA` (`GPIO4`) and `3.3 V` (skip if using a breakout module that already includes one).
-- Keep the high-current path (battery, INA226 shunt, flashlight) on short, thick wires and off the breadboard.
-- Connect ESP32 `GND` to the battery negative terminal with its own dedicated ground wire.
+#### 1. Logic & sensor connections (3.3 V rail only)
+
+Power all sensor modules from the ESP32 **`3V3`** pin — ESP32 GPIOs are strictly **3.3 V logic** (not 5 V tolerant). Both `INA226` and `BH1750` share the same I2C bus (`GPIO21` / `GPIO22`) in parallel:
+
+| Module / Pin | Connects to ESP32 DevKit V1 | Notes |
+|--------------|-----------------------------|-------|
+| **INA226** `VCC` (or `VS`) | `3V3` | Logic supply |
+| **INA226** `GND` | `GND` | Common ground with ESP32 **and** test battery `-` |
+| **INA226** `SDA` | `GPIO21` | Shared I2C data line |
+| **INA226** `SCL` | `GPIO22` | Shared I2C clock line |
+| **INA226** `A0`, `A1` | Leave open / `GND` | Default I2C address `0x40` |
+| **BH1750** `VCC` | `3V3` | Logic supply |
+| **BH1750** `GND` | `GND` | Common ground |
+| **BH1750** `SDA` | `GPIO21` | Shared I2C data line (parallel with INA226 `SDA`) |
+| **BH1750** `SCL` | `GPIO22` | Shared I2C clock line (parallel with INA226 `SCL`) |
+| **BH1750** `ADDR` | Leave open or `GND` | Selects I2C address `0x23` (`3V3` changes it to `0x5C`) |
+| **DS18B20** `VDD` (Red) | `3V3` | 3.3 V supply (avoid parasite power mode) |
+| **DS18B20** `GND` (Black) | `GND` | Common ground |
+| **DS18B20** `DQ` / `DATA` (Yellow) | `GPIO4` | **Add `4.7 kΩ` pull-up resistor between `GPIO4` and `3V3`** (skip only if your breakout board already has one soldered on) |
+
+#### 2. High-current battery & flashlight path (INA226 shunt)
+
+Keep the high-current loop on short, thick wires and **off** the breadboard. Wire the INA226 on the **high side** between Battery `+` and Flashlight `+`:
+
+```text
+  [Battery +] ──────► [IN+ (VIN+)]  INA226 Shunt  [IN- (VIN-)] ──────► [Flashlight +]
+                           │
+                           └──► [VBUS] (tie VBUS to IN+ so INA226 measures battery voltage!)
+
+  [Battery -] ──────┬────────────────────────────────────────────────► [Flashlight -]
+                    │
+                    └──────► [ESP32 GND / INA226 GND] (dedicated ground reference wire; carries no load current)
+```
+
+- **Important (`VBUS` pin on INA226 breakouts):** Most purple/blue CJMCU-226 / GY-226 modules do **not** internally bridge `VBUS` to `IN+`. Run a small jumper wire from **`VBUS` to `IN+`** (Battery `+`) — otherwise current will read fine, while `voltage_v` reads `0.00 V`!
+- **Polarity check:** Current flows **into `IN+` (`VIN+`)** and **out of `IN-` (`VIN-`)** toward the flashlight load. If wired backward, current will read negative.
 
 ## Prerequisites
 
