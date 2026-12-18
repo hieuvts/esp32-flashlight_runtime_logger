@@ -114,6 +114,7 @@ type Config struct {
 	Addr      string
 	DBPath    string
 	StaticDir string
+	ESPURL    string
 }
 
 type Run struct {
@@ -147,6 +148,7 @@ type DeviceTelemetry struct {
 	LoopTimeMS    *float64 `json:"loop_time_ms"`
 	RSSIDBm       *float64 `json:"rssi_dbm"`
 	UptimeS       *int64   `json:"uptime_s"`
+	MosfetOn      *bool    `json:"mosfet_on"`
 }
 
 type DeviceStatus struct {
@@ -164,6 +166,8 @@ type readingIngestRequest struct {
 type Server struct {
 	db             *sql.DB
 	broker         *eventBroker
+	espBaseURL     string
+	espHTTPClient  *http.Client
 	deviceMu       sync.RWMutex
 	deviceLastSeen int64
 	deviceIP       string
@@ -195,6 +199,7 @@ func loadConfig(args []string, getenv func(string) string) (Config, error) {
 	addr := fs.String("addr", envOrDefault("FLOG_ADDR", ":8080"), "HTTP listen address (env: FLOG_ADDR)")
 	dbPath := fs.String("db", envOrDefault("FLOG_DB", "flashlight.db"), "SQLite database path (env: FLOG_DB)")
 	staticDir := fs.String("static", envOrDefault("FLOG_STATIC", "./static"), "Static frontend directory (env: FLOG_STATIC)")
+	espURL := fs.String("esp-url", envOrDefault("FLOG_ESP_URL", ""), "Optional ESP32 base URL override, e.g. http://192.168.1.9 (env: FLOG_ESP_URL)")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -204,6 +209,7 @@ func loadConfig(args []string, getenv func(string) string) (Config, error) {
 		Addr:      *addr,
 		DBPath:    *dbPath,
 		StaticDir: *staticDir,
+		ESPURL:    strings.TrimSpace(*espURL),
 	}, nil
 }
 
@@ -251,8 +257,10 @@ func main() {
 	}
 
 	server := &Server{
-		db:     db,
-		broker: newEventBroker(),
+		db:            db,
+		broker:        newEventBroker(),
+		espBaseURL:    cfg.ESPURL,
+		espHTTPClient: &http.Client{Timeout: 1200 * time.Millisecond},
 	}
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
@@ -299,6 +307,7 @@ func (s *Server) routes(staticDir string) http.Handler {
 	// API routes
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/device", s.handleGetDevice)
+	mux.HandleFunc("POST /api/device/power", s.handleDevicePower)
 	mux.HandleFunc("GET /api/runs", s.handleListRuns)
 	mux.HandleFunc("POST /api/runs/start", s.handleStartRun)
 	mux.HandleFunc("POST /api/runs/stop", s.handleStopRun)
@@ -608,6 +617,13 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 	req.ID, _ = res.LastInsertId()
 	req.StartedAt = now
 	logf("[Run %d] Started: %s (%s / %s)", req.ID, req.Name, req.Flashlight, req.ModeLabel)
+	if s.espHTTPClient != nil {
+		if err := s.controlFlashlightSwitch(r.Context(), "turn_on"); err != nil {
+			logf("[ESP32] Auto power-on skipped/failed: %v", err)
+		} else {
+			logf("[ESP32] Flashlight MOSFET switched ON for Run #%d", req.ID)
+		}
+	}
 	s.broker.publish("runs_changed", map[string]any{"action": "started", "run_id": req.ID})
 	writeJSONResponse(w, http.StatusCreated, req)
 }
@@ -622,10 +638,125 @@ func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
 	}
 	affected, _ := res.RowsAffected()
 	logf("[Run] Stopped %d active run(s)", affected)
+	if s.espHTTPClient != nil {
+		if err := s.controlFlashlightSwitch(r.Context(), "turn_off"); err != nil {
+			logf("[ESP32] Auto power-off skipped/failed: %v", err)
+		} else {
+			logf("[ESP32] Flashlight MOSFET switched OFF")
+		}
+	}
 	if affected > 0 {
 		s.broker.publish("runs_changed", map[string]any{"action": "stopped"})
 	}
 	writeJSONResponse(w, http.StatusOK, map[string]any{"stopped_runs": affected, "ended_at": now})
+}
+
+func (s *Server) resolveESPBaseURL() string {
+	if s.espBaseURL != "" {
+		return strings.TrimRight(s.espBaseURL, "/")
+	}
+	s.deviceMu.RLock()
+	ip := s.deviceIP
+	s.deviceMu.RUnlock()
+	if ip == "" {
+		return ""
+	}
+	if strings.Contains(ip, ":") && !strings.HasPrefix(ip, "[") {
+		return "http://[" + ip + "]"
+	}
+	return "http://" + ip
+}
+
+func (s *Server) controlFlashlightSwitch(ctx context.Context, switchAction string) error {
+	if s.espHTTPClient == nil {
+		return errors.New("ESP32 HTTP client not enabled")
+	}
+	baseURL := s.resolveESPBaseURL()
+	if baseURL == "" {
+		return errors.New("ESP32 IP unknown; wait for ESP32 heartbeat or set FLOG_ESP_URL")
+	}
+
+	targetURL := fmt.Sprintf("%s/switch/flashlight/%s", baseURL, switchAction)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := s.espHTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("ESP32 returned HTTP %d", resp.StatusCode)
+	}
+
+	// Optimistically update in-memory MOSFET state & notify connected browsers via SSE
+	now := time.Now().Unix()
+	s.deviceMu.Lock()
+	if s.deviceMetrics == nil {
+		s.deviceMetrics = &DeviceTelemetry{}
+	} else {
+		copied := *s.deviceMetrics
+		s.deviceMetrics = &copied
+	}
+	switch switchAction {
+	case "turn_on":
+		v := true
+		s.deviceMetrics.MosfetOn = &v
+	case "turn_off":
+		v := false
+		s.deviceMetrics.MosfetOn = &v
+	case "toggle":
+		if s.deviceMetrics.MosfetOn != nil {
+			v := !*s.deviceMetrics.MosfetOn
+			s.deviceMetrics.MosfetOn = &v
+		}
+	}
+	snapshot := DeviceStatus{
+		Online:   s.deviceLastSeen > 0 && (now-s.deviceLastSeen) <= deviceOnlineTTLSeconds,
+		LastSeen: s.deviceLastSeen,
+		IP:       s.deviceIP,
+		Metrics:  s.deviceMetrics,
+	}
+	s.deviceMu.Unlock()
+
+	s.broker.publish("device", snapshot)
+	return nil
+}
+
+// POST /api/device/power (manual MOSFET bench switch control: {"action": "on" | "off" | "toggle"})
+func (s *Server) handleDevicePower(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string `json:"action"`
+	}
+	if status, err := decodeJSONBody(w, r, &req, true); err != nil {
+		writeJSONError(w, status, err.Error())
+		return
+	}
+
+	var switchAction string
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "on", "turn_on":
+		switchAction = "turn_on"
+	case "off", "turn_off":
+		switchAction = "turn_off"
+	case "", "toggle":
+		switchAction = "toggle"
+	default:
+		writeJSONError(w, http.StatusBadRequest, "action must be 'on', 'off', or 'toggle'")
+		return
+	}
+
+	if err := s.controlFlashlightSwitch(r.Context(), switchAction); err != nil {
+		logf("[ESP32] Manual power %s failed: %v", switchAction, err)
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	logf("[ESP32] Manual power action executed: %s", switchAction)
+	writeJSONResponse(w, http.StatusOK, map[string]any{"status": "ok", "action": switchAction})
 }
 
 func (s *Server) recordDeviceHeartbeat(remoteAddr string, metrics *DeviceTelemetry) {

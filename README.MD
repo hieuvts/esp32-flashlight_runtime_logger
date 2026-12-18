@@ -8,9 +8,11 @@ An ESP32 + Go/SQLite telemetry logger and live web dashboard for flashlight runt
 
 | Component | Function | Interface | Address / Pin |
 |-----------|----------|-----------|---------------|
-| INA226 | Battery voltage & current | I2C | `0x40` |
-| BH1750 | Light level (`lux`) | I2C | `0x23` |
-| DS18B20 | Head temperature (`°C`) | 1-Wire | `GPIO4` |
+| INA226 | Battery voltage & current | I2C | `0x40` (`GPIO21` SDA / `GPIO22` SCL) |
+| BH1750 | Light level (`lux`) | I2C | `0x23` (`GPIO21` SDA / `GPIO22` SCL) |
+| 10k NTC (B=3950) | Head temperature (`°C`, fast thin-bead DIY probe) | Analog (`ADC1`) | `GPIO34` *(+ `GPIO35` reserved for 2nd NTC)* |
+| DS18B20 *(optional)* | Fallback / auxiliary temperature (`°C`) | 1-Wire | `GPIO4` |
+| IRLZ48N MOSFET | Electronic tailcap power switch (One-Click Start/Stop) | Digital out | `GPIO25` |
 | Onboard Blue LED | Boot & sensor fault status | Digital | `GPIO2` (active-HIGH) |
 
 ### Pin mapping (`firmware/src/sensors.cpp` & `status_led.cpp`)
@@ -76,6 +78,44 @@ Keep the high-current loop on short, thick wires and **off** the breadboard. Wir
 
 - **Important (`VBUS` pin on INA226 breakouts):** Most purple/blue CJMCU-226 / GY-226 modules do **not** internally bridge `VBUS` to `IN+`. Run a small jumper wire from **`VBUS` to `IN+`** (Battery `+`) — otherwise current will read fine, while `voltage_v` reads `0.00 V`!
 - **Polarity check:** Current flows **into `IN+` (`VIN+`)** and **out of `IN-` (`VIN-`)** toward the flashlight load. If wired backward, current will read negative.
+
+#### 3. Electronic tailcap switch (`IRLZ48N` N-MOSFET on `GPIO25`)
+
+To start and stop the flashlight at exact `t = 00:00` from the Web UI (with the flashlight's tailcap removed), keep the **entire positive path above untouched** and insert an **`IRLZ48N` logic-level N-channel MOSFET** on the negative return path:
+
+```text
+  POSITIVE SIDE (untouched):
+  [Battery +] ──────► [INA226 IN+ & VBUS] ──(Shunt)── [INA226 IN-] ──────► [Flashlight +]
+
+  NEGATIVE SIDE (IRLZ48N TO-220, printed label facing you, pins left-to-right: 1=Gate, 2=Drain, 3=Source):
+                                ┌───────────────────┐
+                                │      IRLZ48N      │
+                                │ (Label facing u)  │
+                                └┬────────┬────────┬┘
+                                 │1:Gate  │2:Drain │3:Source
+                                 │        │        │
+  [ESP32 GPIO25] ────[ 330 Ω ]───┼──┐     │        └───► [Battery -] & [ESP32 GND]
+                                    │     │
+                           [ 10 kΩ ]│     └────────────► [Flashlight - (bare tail tube)]
+                                    │
+                                    └──────────────────► [GND]
+```
+
+- **`10 kΩ` pull-down (`Gate` → `GND`):** Keeps the MOSFET strictly **OFF** while the ESP32 boots or resets.
+- **`330 Ω` series resistor (`GPIO25` → `Gate`):** Protects the ESP32 pin from gate-capacitance surge spikes.
+- **TO-220 metal tab warning:** The metal heatsink tab on the back of `IRLZ48N` is internally connected to **Pin 2 (`Drain` = `Flashlight -`)**. Keep it insulated so it does not touch `GND` or `Battery +`.
+
+#### 4. DIY `10k NTC` head temperature probe (`GPIO34` on `ADC1`)
+
+A thin glass/epoxy-bead **`10k NTC` (`B = 3950`)** taped into a flashlight head fin responds much faster than a thick 6 mm `DS18B20` metal tube. Because Wi-Fi disables `ADC2` on the ESP32, **always wire analog NTC dividers to `ADC1` pins (`GPIO32`–`GPIO39`)**:
+
+```text
+  [ESP32 3V3] ────[ 10 kΩ fixed resistor ]────┬────► [ESP32 GPIO34] (Head NTC; GPIO35 reserved for 2nd NTC)
+                                              │
+                                       [ 10k NTC bead ]  (+ optional 100 nF ceramic cap in parallel to smooth ADC noise)
+                                              │
+  [ESP32 GND] ────────────────────────────────┴────► [GND]
+```
 
 ## Prerequisites
 

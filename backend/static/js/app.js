@@ -161,6 +161,7 @@ class TelemetryApp {
     // ESP32 Self-Diagnostics Elements
     this.espBadge = document.getElementById('espBadge');
     this.espIp = document.getElementById('espIp');
+    this.mosfetToggleBtn = document.getElementById('mosfetToggleBtn');
     this.espCpu = document.getElementById('espCpu');
     this.espRam = document.getElementById('espRam');
     this.espHeap = document.getElementById('espHeap');
@@ -202,6 +203,9 @@ class TelemetryApp {
     this.smoothSelect.addEventListener('change', () => this.renderChart());
     this.resetZoomBtn.addEventListener('click', () => this.chart.resetZoom());
     this.exportCsvBtn.addEventListener('click', () => this.exportCsv());
+    if (this.mosfetToggleBtn) {
+      this.mosfetToggleBtn.addEventListener('click', () => this.toggleMosfetPower());
+    }
 
     window.addEventListener('beforeunload', () => {
       clearInterval(this.deviceWatchdog);
@@ -313,6 +317,11 @@ class TelemetryApp {
     this.espIp.textContent = status.ip || '--';
 
     const m = status.metrics;
+    if (this.mosfetToggleBtn) {
+      const isOn = Boolean(m && m.mosfet_on === true);
+      this.mosfetToggleBtn.textContent = isOn ? '● Load: ON' : 'Load: OFF';
+      this.mosfetToggleBtn.classList.toggle('mosfet-on', isOn);
+    }
     if (!m) return;
 
     this.espCpu.textContent = fmtVal(m.cpu_pct, 1, '%');
@@ -325,6 +334,32 @@ class TelemetryApp {
     this.espLoop.textContent = fmtVal(m.loop_time_ms, 0, 'ms');
     this.espRssi.textContent = fmtVal(m.rssi_dbm, 0, 'dBm');
     this.espUptime.textContent = isValidNum(m.uptime_s) ? formatDuration(m.uptime_s) : '--';
+  }
+
+  async toggleMosfetPower() {
+    if (!this.mosfetToggleBtn) return;
+    const currentlyOn = Boolean(this.deviceStatus && this.deviceStatus.metrics && this.deviceStatus.metrics.mosfet_on === true);
+    const nextAction = currentlyOn ? 'off' : 'on';
+
+    this.mosfetToggleBtn.disabled = true;
+    try {
+      const res = await fetch(`${baseURL}/api/device/power`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: nextAction })
+      });
+      if (!res.ok) {
+        const msg = await this.readErrorMessage(res);
+        this.showBanner(`MOSFET switch failed: ${msg}`, 'error');
+        return;
+      }
+      await this.fetchDeviceStatus();
+    } catch (err) {
+      console.error('Failed to toggle MOSFET power:', err);
+      this.showBanner('Network error while toggling flashlight power.', 'error');
+    } finally {
+      this.mosfetToggleBtn.disabled = false;
+    }
   }
 
   hasActiveRun() {

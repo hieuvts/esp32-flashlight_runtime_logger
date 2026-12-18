@@ -641,3 +641,90 @@ func TestDeviceDiagnostics(t *testing.T) {
 		t.Fatalf("unexpected live device status: %+v", live)
 	}
 }
+
+func TestFlashlightPowerControl(t *testing.T) {
+	var mu sync.Mutex
+	var receivedPaths []string
+
+	mockESP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		mu.Lock()
+		receivedPaths = append(receivedPaths, r.URL.Path)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockESP.Close()
+
+	dbPath := filepath.Join(t.TempDir(), "power.db")
+	db, err := openDB(dbPath)
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	defer db.Close()
+	if err := initDB(db); err != nil {
+		t.Fatalf("initDB: %v", err)
+	}
+
+	srv := &Server{
+		db:            db,
+		broker:        newEventBroker(),
+		espBaseURL:    mockESP.URL,
+		espHTTPClient: mockESP.Client(),
+	}
+	defer srv.broker.closeAll()
+	handler := srv.routes(t.TempDir())
+
+	// 1. Starting a run automatically triggers /switch/flashlight/turn_on
+	rec := doRequest(t, handler, http.MethodPost, "/api/runs/start", `{"name":"MOSFET Auto Test"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("start run status = %d, want 201", rec.Code)
+	}
+
+	dev := decodeJSON[DeviceStatus](t, doRequest(t, handler, http.MethodGet, "/api/device", ""))
+	if dev.Metrics == nil || dev.Metrics.MosfetOn == nil || !*dev.Metrics.MosfetOn {
+		t.Fatalf("expected mosfet_on=true after start run, got %+v", dev.Metrics)
+	}
+
+	// 2. Stopping a run automatically triggers /switch/flashlight/turn_off
+	rec = doRequest(t, handler, http.MethodPost, "/api/runs/stop", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stop run status = %d, want 200", rec.Code)
+	}
+
+	dev = decodeJSON[DeviceStatus](t, doRequest(t, handler, http.MethodGet, "/api/device", ""))
+	if dev.Metrics == nil || dev.Metrics.MosfetOn == nil || *dev.Metrics.MosfetOn {
+		t.Fatalf("expected mosfet_on=false after stop run, got %+v", dev.Metrics)
+	}
+
+	// 3. Manual /api/device/power controls
+	if rec := doRequest(t, handler, http.MethodPost, "/api/device/power", `{"action":"on"}`); rec.Code != http.StatusOK {
+		t.Fatalf("manual power on status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doRequest(t, handler, http.MethodPost, "/api/device/power", `{"action":"toggle"}`); rec.Code != http.StatusOK {
+		t.Fatalf("manual power toggle status = %d, want 200", rec.Code)
+	}
+	if rec := doRequest(t, handler, http.MethodPost, "/api/device/power", `{"action":"invalid"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid power action status = %d, want 400", rec.Code)
+	}
+
+	mu.Lock()
+	got := append([]string(nil), receivedPaths...)
+	mu.Unlock()
+	want := []string{
+		"/switch/flashlight/turn_on",
+		"/switch/flashlight/turn_off",
+		"/switch/flashlight/turn_on",
+		"/switch/flashlight/toggle",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("ESP32 calls = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ESP32 call[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}

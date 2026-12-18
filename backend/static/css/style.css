@@ -227,6 +227,25 @@ button:disabled {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+.btn-mosfet {
+  padding: 4px 10px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  border-radius: 6px;
+}
+
+.btn-mosfet.mosfet-on {
+  background: rgba(46, 160, 67, 0.2);
+  border-color: var(--active);
+  color: #7ee787;
+}
+
+.btn-mosfet.mosfet-on:hover:not(:disabled) {
+  background: rgba(46, 160, 67, 0.32);
+}
+
 .device-metrics {
   display: flex;
   align-items: center;
