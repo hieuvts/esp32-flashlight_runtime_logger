@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -26,6 +27,7 @@ const (
 	maxJSONBodyBytes int64 = 64 << 10 // 64 KiB
 	maxSSEClients          = 32
 	sseClientBufSize       = 32
+	deviceOnlineTTLSeconds = 10
 )
 
 type sseEvent struct {
@@ -136,9 +138,36 @@ type Reading struct {
 	EnergyMWh   *float64 `json:"energy_mwh"`
 }
 
+type DeviceTelemetry struct {
+	CPUPct        *float64 `json:"cpu_pct"`
+	RAMUsedPct    *float64 `json:"ram_used_pct"`
+	HeapFreeKB    *float64 `json:"heap_free_kb"`
+	HeapTotalKB   *float64 `json:"heap_total_kb"`
+	HeapMinFreeKB *float64 `json:"heap_min_free_kb"`
+	LoopTimeMS    *float64 `json:"loop_time_ms"`
+	RSSIDBm       *float64 `json:"rssi_dbm"`
+	UptimeS       *int64   `json:"uptime_s"`
+}
+
+type DeviceStatus struct {
+	Online   bool             `json:"online"`
+	LastSeen int64            `json:"last_seen"`
+	IP       string           `json:"ip"`
+	Metrics  *DeviceTelemetry `json:"metrics"`
+}
+
+type readingIngestRequest struct {
+	Reading
+	Device *DeviceTelemetry `json:"device,omitempty"`
+}
+
 type Server struct {
-	db     *sql.DB
-	broker *eventBroker
+	db             *sql.DB
+	broker         *eventBroker
+	deviceMu       sync.RWMutex
+	deviceLastSeen int64
+	deviceIP       string
+	deviceMetrics  *DeviceTelemetry
 }
 
 func logf(format string, args ...any) {
@@ -269,6 +298,7 @@ func (s *Server) routes(staticDir string) http.Handler {
 
 	// API routes
 	mux.HandleFunc("GET /api/events", s.handleEvents)
+	mux.HandleFunc("GET /api/device", s.handleGetDevice)
 	mux.HandleFunc("GET /api/runs", s.handleListRuns)
 	mux.HandleFunc("POST /api/runs/start", s.handleStartRun)
 	mux.HandleFunc("POST /api/runs/stop", s.handleStopRun)
@@ -598,14 +628,59 @@ func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
 	writeJSONResponse(w, http.StatusOK, map[string]any{"stopped_runs": affected, "ended_at": now})
 }
 
+func (s *Server) recordDeviceHeartbeat(remoteAddr string, metrics *DeviceTelemetry) {
+	ip := remoteAddr
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil && host != "" {
+		ip = host
+	}
+	now := time.Now().Unix()
+
+	s.deviceMu.Lock()
+	s.deviceLastSeen = now
+	s.deviceIP = ip
+	if metrics != nil {
+		copied := *metrics
+		s.deviceMetrics = &copied
+	}
+	snapshot := DeviceStatus{
+		Online:   true,
+		LastSeen: s.deviceLastSeen,
+		IP:       s.deviceIP,
+		Metrics:  s.deviceMetrics,
+	}
+	s.deviceMu.Unlock()
+
+	s.broker.publish("device", snapshot)
+}
+
+// GET /api/device (returns latest in-memory ESP32 self-diagnostics without touching SQLite)
+func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().Unix()
+
+	s.deviceMu.RLock()
+	status := DeviceStatus{
+		Online:   s.deviceLastSeen > 0 && (now-s.deviceLastSeen) <= deviceOnlineTTLSeconds,
+		LastSeen: s.deviceLastSeen,
+		IP:       s.deviceIP,
+		Metrics:  s.deviceMetrics,
+	}
+	s.deviceMu.RUnlock()
+
+	writeJSONResponse(w, http.StatusOK, status)
+}
+
 // POST /api/readings (called by ESP32)
 func (s *Server) handlePostReading(w http.ResponseWriter, r *http.Request) {
-	var rec Reading
-	if status, err := decodeJSONBody(w, r, &rec, false); err != nil {
+	var payload readingIngestRequest
+	if status, err := decodeJSONBody(w, r, &payload, false); err != nil {
 		logf("[HTTP] JSON decode error from %s: %v", r.RemoteAddr, err)
 		writeJSONError(w, status, err.Error())
 		return
 	}
+	rec := payload.Reading
+
+	// Update in-memory ESP32 diagnostics & notify SSE clients even when no run is active (409)
+	s.recordDeviceHeartbeat(r.RemoteAddr, payload.Device)
 
 	var activeRunID int64
 	var activeRunStartedAt int64

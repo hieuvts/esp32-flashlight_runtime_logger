@@ -158,6 +158,18 @@ class TelemetryApp {
     this.statTemp = document.getElementById('statTemp');
     this.statDuration = document.getElementById('statDuration');
 
+    // ESP32 Self-Diagnostics Elements
+    this.espBadge = document.getElementById('espBadge');
+    this.espIp = document.getElementById('espIp');
+    this.espCpu = document.getElementById('espCpu');
+    this.espRam = document.getElementById('espRam');
+    this.espHeap = document.getElementById('espHeap');
+    this.espLoop = document.getElementById('espLoop');
+    this.espRssi = document.getElementById('espRssi');
+    this.espUptime = document.getElementById('espUptime');
+    this.deviceStatus = null;
+    this.deviceLastReceivedMs = 0;
+
     this.chart = new TelemetryChart('telemetryChart', {
       onZoomStateChange: (zoomed) => {
         this.resetZoomBtn.disabled = !zoomed;
@@ -166,6 +178,9 @@ class TelemetryApp {
     });
 
     this.bindEvents();
+    this.fetchDeviceStatus();
+    // Mark ESP32 offline in UI if no heartbeat arrives within 10s
+    this.deviceWatchdog = setInterval(() => this.refreshDeviceOnlineBadge(), 3000);
     this.loadRuns().then(() => this.connectEvents());
   }
 
@@ -189,6 +204,7 @@ class TelemetryApp {
     this.exportCsvBtn.addEventListener('click', () => this.exportCsv());
 
     window.addEventListener('beforeunload', () => {
+      clearInterval(this.deviceWatchdog);
       if (this.eventSource) {
         this.eventSource.close();
       }
@@ -208,6 +224,7 @@ class TelemetryApp {
       if (this.sseConnectedOnce) {
         // Reconnected after a server restart or brief disconnect: catch up any missed points
         this.fetchRunData(true);
+        this.fetchDeviceStatus();
       }
       this.sseConnectedOnce = true;
     };
@@ -243,6 +260,71 @@ class TelemetryApp {
       }
       this.loadRuns();
     });
+
+    es.addEventListener('device', (e) => {
+      try {
+        const status = JSON.parse(e.data);
+        if (status) {
+          this.deviceLastReceivedMs = Date.now();
+          this.renderDeviceStatus(status);
+        }
+      } catch (err) {
+        console.error('Failed to handle SSE device status:', err);
+      }
+    });
+  }
+
+  async fetchDeviceStatus() {
+    try {
+      const res = await fetch(`${baseURL}/api/device`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const status = await res.json();
+      if (status) {
+        this.deviceLastReceivedMs = status.online ? Date.now() : 0;
+        this.renderDeviceStatus(status);
+      }
+    } catch (_) {
+      // ignore transient network error
+    }
+  }
+
+  refreshDeviceOnlineBadge() {
+    if (!this.espBadge) return;
+    const isFresh = this.deviceLastReceivedMs > 0 && (Date.now() - this.deviceLastReceivedMs) <= 10000;
+    if (!isFresh && this.deviceStatus && this.deviceStatus.online) {
+      this.deviceStatus.online = false;
+      this.espBadge.textContent = 'Offline';
+      this.espBadge.className = 'status-badge badge-ended';
+    }
+  }
+
+  renderDeviceStatus(status) {
+    this.deviceStatus = status;
+    if (!this.espBadge) return;
+
+    if (status.online) {
+      this.espBadge.textContent = '● Online';
+      this.espBadge.className = 'status-badge badge-live';
+    } else {
+      this.espBadge.textContent = 'Offline';
+      this.espBadge.className = 'status-badge badge-ended';
+    }
+
+    this.espIp.textContent = status.ip || '--';
+
+    const m = status.metrics;
+    if (!m) return;
+
+    this.espCpu.textContent = fmtVal(m.cpu_pct, 1, '%');
+    this.espRam.textContent = fmtVal(m.ram_used_pct, 1, '%');
+    if (isValidNum(m.heap_free_kb) && isValidNum(m.heap_total_kb)) {
+      this.espHeap.textContent = `${m.heap_free_kb.toFixed(0)} / ${m.heap_total_kb.toFixed(0)} KB`;
+    } else {
+      this.espHeap.textContent = fmtVal(m.heap_free_kb, 1, 'KB');
+    }
+    this.espLoop.textContent = fmtVal(m.loop_time_ms, 0, 'ms');
+    this.espRssi.textContent = fmtVal(m.rssi_dbm, 0, 'dBm');
+    this.espUptime.textContent = isValidNum(m.uptime_s) ? formatDuration(m.uptime_s) : '--';
   }
 
   hasActiveRun() {

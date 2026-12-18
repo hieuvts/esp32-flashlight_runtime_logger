@@ -64,12 +64,46 @@
       </div>
     </section>
 
+    <section class="device-panel" aria-label="ESP32 Self Diagnostics">
+      <div class="device-panel-header">
+        <span class="device-panel-title">ESP32 Node</span>
+        <span id="espBadge" class="status-badge badge-ended">Offline</span>
+        <span id="espIp" class="device-meta">--</span>
+      </div>
+      <div class="device-metrics">
+        <div class="device-metric">
+          <span class="device-metric-label">CPU</span>
+          <span class="device-metric-value" id="espCpu">-- %</span>
+        </div>
+        <div class="device-metric">
+          <span class="device-metric-label">RAM Used</span>
+          <span class="device-metric-value" id="espRam">-- %</span>
+        </div>
+        <div class="device-metric">
+          <span class="device-metric-label">Free Heap</span>
+          <span class="device-metric-value" id="espHeap">-- KB</span>
+        </div>
+        <div class="device-metric">
+          <span class="device-metric-label">Loop Time</span>
+          <span class="device-metric-value" id="espLoop">-- ms</span>
+        </div>
+        <div class="device-metric">
+          <span class="device-metric-label">Wi-Fi RSSI</span>
+          <span class="device-metric-value" id="espRssi">-- dBm</span>
+        </div>
+        <div class="device-metric">
+          <span class="device-metric-label">Uptime</span>
+          <span class="device-metric-value" id="espUptime">--</span>
+        </div>
+      </div>
+    </section>
+
     <section class="chart-container">
       <div class="chart-toolbar">
         <div class="toolbar-group">
           <label for="intervalSelect">Interval</label>
           <select id="intervalSelect" aria-label="Time Interval">
-            <option value="1" selected>Raw (1s)</option>
+            <option value="1" selected>Raw</option>
             <option value="5">5s avg</option>
             <option value="10">10s avg</option>
             <option value="30">30s avg</option>

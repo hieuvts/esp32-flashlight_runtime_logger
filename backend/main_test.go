@@ -600,3 +600,44 @@ func TestSSEEvents(t *testing.T) {
 		t.Fatalf("SSE handler did not exit after broker.closeAll()")
 	}
 }
+
+func TestDeviceDiagnostics(t *testing.T) {
+	handler, _ := newTestHandler(t)
+
+	// Initially offline before any ESP32 heartbeat arrives
+	rec := doRequest(t, handler, http.MethodGet, "/api/device", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/device status = %d, want 200", rec.Code)
+	}
+	initial := decodeJSON[DeviceStatus](t, rec)
+	if initial.Online || initial.Metrics != nil {
+		t.Fatalf("expected offline with nil metrics initially, got %+v", initial)
+	}
+
+	// Even when no run is active (409 Conflict), piggybacked device diagnostics are recorded
+	rec = doRequest(t, handler, http.MethodPost, "/api/readings", `{
+		"timestamp": 1765000000,
+		"voltage_v": 4.12,
+		"device": {
+			"cpu_pct": 9.5,
+			"ram_used_pct": 42.1,
+			"heap_free_kb": 173.6,
+			"heap_total_kb": 300.0,
+			"loop_time_ms": 3.0,
+			"rssi_dbm": -51.0,
+			"uptime_s": 360
+		}
+	}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST /api/readings without active run status = %d, want 409", rec.Code)
+	}
+
+	rec = doRequest(t, handler, http.MethodGet, "/api/device", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/device after heartbeat status = %d, want 200", rec.Code)
+	}
+	live := decodeJSON[DeviceStatus](t, rec)
+	if !live.Online || live.Metrics == nil || live.Metrics.CPUPct == nil || *live.Metrics.CPUPct != 9.5 {
+		t.Fatalf("unexpected live device status: %+v", live)
+	}
+}
