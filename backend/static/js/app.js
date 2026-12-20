@@ -258,6 +258,10 @@ class TelemetryApp {
         const payload = JSON.parse(e.data || '{}');
         if (payload.action === 'started' && payload.run_id) {
           this.activeRunId = payload.run_id;
+        } else if (payload.action === 'stopped' && payload.reason === 'lvp') {
+          const vStr = isValidNum(payload.voltage_v) ? `${payload.voltage_v.toFixed(3)} V` : 'low voltage';
+          const cStr = isValidNum(payload.cutoff_v) ? ` (< ${payload.cutoff_v.toFixed(2)} V)` : '';
+          this.showBanner(`LVP cutoff tripped at ${vStr}${cStr} — flashlight turned OFF and run stopped.`, 'error');
         }
       } catch (_) {
         // ignore parse error; still refresh runs list

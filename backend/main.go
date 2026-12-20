@@ -24,10 +24,11 @@ import (
 )
 
 const (
-	maxJSONBodyBytes int64 = 64 << 10 // 64 KiB
-	maxSSEClients          = 32
-	sseClientBufSize       = 32
-	deviceOnlineTTLSeconds = 10
+	maxJSONBodyBytes      int64 = 64 << 10 // 64 KiB
+	maxSSEClients               = 32
+	sseClientBufSize            = 32
+	deviceOnlineTTLSeconds      = 10
+	idleRejectLogInterval int64 = 30
 )
 
 type sseEvent struct {
@@ -164,14 +165,15 @@ type readingIngestRequest struct {
 }
 
 type Server struct {
-	db             *sql.DB
-	broker         *eventBroker
-	espBaseURL     string
-	espHTTPClient  *http.Client
-	deviceMu       sync.RWMutex
-	deviceLastSeen int64
-	deviceIP       string
-	deviceMetrics  *DeviceTelemetry
+	db                *sql.DB
+	broker            *eventBroker
+	espBaseURL        string
+	espHTTPClient     *http.Client
+	deviceMu          sync.RWMutex
+	deviceLastSeen    int64
+	deviceIP          string
+	deviceMetrics     *DeviceTelemetry
+	lastIdleRejectLog int64
 }
 
 func logf(format string, args ...any) {
@@ -630,6 +632,16 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/runs/stop
 func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
+	var stopReq struct {
+		Reason   string   `json:"reason"`
+		VoltageV *float64 `json:"voltage_v"`
+		CutoffV  *float64 `json:"cutoff_v"`
+	}
+	if status, err := decodeJSONBody(w, r, &stopReq, true); err != nil {
+		writeJSONError(w, status, err.Error())
+		return
+	}
+
 	now := time.Now().Unix()
 	res, err := s.db.ExecContext(r.Context(), `UPDATE runs SET ended_at = ? WHERE ended_at IS NULL`, now)
 	if err != nil {
@@ -637,8 +649,16 @@ func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	affected, _ := res.RowsAffected()
-	logf("[Run] Stopped %d active run(s)", affected)
-	if s.espHTTPClient != nil {
+	reason := strings.TrimSpace(stopReq.Reason)
+	if reason != "" {
+		logf("[Run] Auto-stopped %d active run(s) (reason=%s, voltage=%s, cutoff=%s)",
+			affected, reason, fmtOpt(stopReq.VoltageV, "%.3fV"), fmtOpt(stopReq.CutoffV, "%.2fV"))
+	} else {
+		logf("[Run] Stopped %d active run(s)", affected)
+	}
+
+	// Skip redundant outbound /turn_off when ESP32 itself initiated an LVP cutoff (it already cut MOSFET locally)
+	if s.espHTTPClient != nil && reason != "lvp" {
 		if err := s.controlFlashlightSwitch(r.Context(), "turn_off"); err != nil {
 			logf("[ESP32] Auto power-off skipped/failed: %v", err)
 		} else {
@@ -646,7 +666,17 @@ func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if affected > 0 {
-		s.broker.publish("runs_changed", map[string]any{"action": "stopped"})
+		evt := map[string]any{"action": "stopped"}
+		if reason != "" {
+			evt["reason"] = reason
+			if stopReq.VoltageV != nil {
+				evt["voltage_v"] = *stopReq.VoltageV
+			}
+			if stopReq.CutoffV != nil {
+				evt["cutoff_v"] = *stopReq.CutoffV
+			}
+		}
+		s.broker.publish("runs_changed", evt)
 	}
 	writeJSONResponse(w, http.StatusOK, map[string]any{"stopped_runs": affected, "ended_at": now})
 }
@@ -819,7 +849,16 @@ func (s *Server) handlePostReading(w http.ResponseWriter, r *http.Request) {
 		SELECT id, started_at FROM runs WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1`,
 	).Scan(&activeRunID, &activeRunStartedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		logf("[HTTP] Rejected reading from %s: no active run", r.RemoteAddr)
+		now := time.Now().Unix()
+		s.deviceMu.Lock()
+		shouldLog := (now - s.lastIdleRejectLog) >= idleRejectLogInterval
+		if shouldLog {
+			s.lastIdleRejectLog = now
+		}
+		s.deviceMu.Unlock()
+		if shouldLog {
+			logf("[HTTP] Rejected reading from %s: no active run (throttled to 1 log / %ds)", r.RemoteAddr, idleRejectLogInterval)
+		}
 		writeJSONError(w, http.StatusConflict, "no active run; start a run before logging readings")
 		return
 	} else if err != nil {

@@ -710,6 +710,19 @@ func TestFlashlightPowerControl(t *testing.T) {
 		t.Fatalf("invalid power action status = %d, want 400", rec.Code)
 	}
 
+	// 4. ESP32-initiated LVP stop stops the active run without calling /turn_off back onto the ESP32
+	if rec := doRequest(t, handler, http.MethodPost, "/api/runs/start", `{"name":"LVP Run"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("start LVP run status = %d, want 201", rec.Code)
+	}
+	rec = doRequest(t, handler, http.MethodPost, "/api/runs/stop", `{"reason":"lvp","voltage_v":2.87,"cutoff_v":2.90}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("LVP stop status = %d, want 200", rec.Code)
+	}
+	lvpStop := decodeJSON[map[string]any](t, rec)
+	if lvpStop["stopped_runs"] != float64(1) {
+		t.Fatalf("LVP stopped_runs = %v, want 1", lvpStop["stopped_runs"])
+	}
+
 	mu.Lock()
 	got := append([]string(nil), receivedPaths...)
 	mu.Unlock()
@@ -718,6 +731,7 @@ func TestFlashlightPowerControl(t *testing.T) {
 		"/switch/flashlight/turn_off",
 		"/switch/flashlight/turn_on",
 		"/switch/flashlight/toggle",
+		"/switch/flashlight/turn_on",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("ESP32 calls = %v, want %v", got, want)
