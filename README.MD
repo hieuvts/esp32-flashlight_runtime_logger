@@ -140,16 +140,11 @@ The server listens on `http://0.0.0.0:8080` and automatically initializes `flash
 
 ### 2. Configure and flash ESPHome firmware
 
-Copy the template to `firmware/esphome.yaml` (gitignored) or paste `firmware/esphome.yaml.example` into your ESPHome Dashboard:
+All firmware logic lives in modular Git-tracked packages under `firmware/packages/` (`hardware.yaml`, `sensors.yaml`, `diagnostics.yaml`, `backend_sync.yaml`), so your ESPHome Dashboard config is only **~45 lines** (`firmware/esphome.yaml.example`):
 
-```bash
-cp firmware/esphome.yaml.example firmware/esphome.yaml
-```
-
-Update the substitutions and credentials at the top of `esphome.yaml`:
-- `backend_url` / `backend_stop_url`: LAN IP of the PC running `go run .` (e.g. `http://192.168.1.100:8080/api/readings`).
-- `wifi` (`ssid`, `password`, `use_address`), `ota.password`, and `api.encryption.key`.
-- Compile and install wirelessly via **ESPHome OTA**. During runtime, the onboard blue LED (`GPIO2`) blinks **1x** every 10 s when all sensors are healthy, or **2x** every 10 s if a sensor is missing.
+1. Paste `firmware/esphome.yaml.example` (or your local gitignored `firmware/esphome.yaml`) **once** into your ESPHome Dashboard.
+2. Fill in `backend_url` / `backend_stop_url` (LAN IP of the PC running `go run .`), `wifi` credentials, `ota.password`, and `api.encryption.key`.
+3. Click **Install (Wirelessly / OTA)** — ESPHome automatically fetches `firmware/packages/*.yaml` from GitHub `main` (`refresh: 30s`), compiles, and flashes over Wi-Fi while serving the fast local ESP32 Web UI at `http://<esp32-ip>/`.
 
 ### 3. Start and stop a logging run
 

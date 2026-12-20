@@ -1,0 +1,63 @@
+# Hardware, ESP-IDF & Peripherals Package
+# Loaded via ESPHome `packages:` from firmware/esphome.yaml
+
+esp32:
+  variant: esp32
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_FREERTOS_USE_TRACE_FACILITY: y
+      CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS: y
+      CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER: y
+
+logger:
+  hardware_uart: UART0
+
+web_server:
+  port: 80
+  version: 3
+
+json:
+
+debug:
+  update_interval: 4s
+
+http_request:
+  timeout: 800ms
+  verify_ssl: false
+
+time:
+  - platform: sntp
+    id: sntp_time
+    servers:
+      - pool.ntp.org
+      - time.google.com
+
+# Hardware buses (DOIT ESP32 DevKit V1)
+i2c:
+  - id: bus_a
+    sda: GPIO21
+    scl: GPIO22
+    frequency: 100kHz
+    scan: true
+
+one_wire:
+  - platform: gpio
+    pin: GPIO4
+    id: ow_bus
+
+# GPIO switches (exposed on http://<esp32-ip>/ Web UI & REST API)
+switch:
+  - platform: gpio
+    pin: GPIO2
+    name: "Onboard LED"
+    id: onboard_led
+
+  # Electronic tailcap power switch (IRLZ48N N-MOSFET on GPIO25)
+  # REST API: POST http://<esp32-ip>/switch/flashlight/turn_on | turn_off | toggle
+  - platform: gpio
+    pin: GPIO25
+    name: "flashlight"
+    id: flashlight_power
+    restore_mode: ALWAYS_OFF

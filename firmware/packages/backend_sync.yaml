@@ -1,0 +1,231 @@
+# Local LVP Cutoff, LED Heartbeat & 2s Go Backend Sync Package
+# Loaded via ESPHome `packages:` from firmware/esphome.yaml
+
+substitutions:
+  lvp_cutoff_v: "2.90"
+  lvp_hold_s: "5"
+
+globals:
+  - id: active_run_id
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: active_run_started_at
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: cooldown_ticks
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: consecutive_http_errors
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: reset_accumulators_flag
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: turn_off_mosfet_flag
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: lvp_low_seconds
+    type: int
+    restore_value: no
+    initial_value: '0'
+
+text_sensor:
+  - platform: template
+    name: "Backend Logger Status"
+    id: backend_status
+    update_interval: never
+
+interval:
+  # 1. Local low-voltage cutoff (LVP) — protects battery even if PC/Wi-Fi is offline
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              if (!id(flashlight_power).state) {
+                id(lvp_low_seconds) = 0;
+                return false;
+              }
+              float v = id(ina_bus_v_fast).state;
+              if (!std::isnan(v) && v < (float) ${lvp_cutoff_v}) {
+                id(lvp_low_seconds) += 1;
+              } else {
+                id(lvp_low_seconds) = 0;
+              }
+              return id(lvp_low_seconds) >= ${lvp_hold_s};
+          then:
+            - lambda: |-
+                ESP_LOGW("lvp", "Low-voltage cutoff: %.3f V < %.2f V for %d s — MOSFET OFF, stopping run",
+                         id(ina_bus_v_fast).state, (float) ${lvp_cutoff_v}, ${lvp_hold_s});
+                id(lvp_low_seconds) = 0;
+                id(backend_status).publish_state("LVP tripped (flashlight OFF)");
+            - switch.turn_off: flashlight_power
+            - if:
+                condition:
+                  wifi.connected:
+                then:
+                  - http_request.post:
+                      url: ${backend_stop_url}
+                      request_headers:
+                        Content-Type: application/json
+                      json: |-
+                        root["reason"] = "lvp";
+                        root["voltage_v"] = id(ina_bus_v_fast).state;
+                        root["cutoff_v"] = (float) ${lvp_cutoff_v};
+
+  # 2. 10s heartbeat blink on GPIO2: 1x blink = all sensors healthy, 2x blinks = missing sensor
+  - interval: 10s
+    then:
+      - switch.turn_on: onboard_led
+      - delay: 80ms
+      - switch.turn_off: onboard_led
+      - if:
+          condition:
+            lambda: |-
+              bool temp_ok = (id(sensor_ntc_temp_c).has_state() && !std::isnan(id(sensor_ntc_temp_c).state)) ||
+                             (id(sensor_ds18b20_temp_c).has_state() && !std::isnan(id(sensor_ds18b20_temp_c).state));
+              bool ok = id(ina_bus_v_fast).has_state() && !std::isnan(id(ina_bus_v_fast).state) &&
+                        id(raw_current_ma).has_state() && !std::isnan(id(raw_current_ma).state) &&
+                        id(sensor_lux).has_state() && !std::isnan(id(sensor_lux).state) &&
+                        temp_ok;
+              return !ok;
+          then:
+            - delay: 150ms
+            - switch.turn_on: onboard_led
+            - delay: 80ms
+            - switch.turn_off: onboard_led
+
+  # 3. 2s telemetry POST to Go backend (POST /api/readings)
+  - interval: 2s
+    then:
+      - if:
+          condition:
+            and:
+              - wifi.connected:
+              - lambda: |-
+                  if (id(cooldown_ticks) > 0) {
+                    id(cooldown_ticks) -= 1;
+                    return false;
+                  }
+                  return true;
+          then:
+            - http_request.post:
+                url: ${backend_url}
+                request_headers:
+                  Content-Type: application/json
+                capture_response: true
+                json: |-
+                  auto now = id(sntp_time).now();
+                  root["timestamp"] = now.is_valid() ? (int64_t) now.timestamp : 0;
+
+                  auto set_opt = [&](const char* key, esphome::sensor::Sensor* s) {
+                    if (s->has_state() && !std::isnan(s->state)) root[key] = s->state;
+                    else root[key] = nullptr;
+                  };
+
+                  set_opt("lux", id(sensor_lux));
+                  set_opt("voltage_v", id(ina_bus_v_fast));
+
+                  if (id(sensor_ntc_temp_c).has_state() && !std::isnan(id(sensor_ntc_temp_c).state)) {
+                    root["temp_c"] = id(sensor_ntc_temp_c).state;
+                  } else {
+                    set_opt("temp_c", id(sensor_ds18b20_temp_c));
+                  }
+
+                  if (id(raw_current_ma).has_state() && !std::isnan(id(raw_current_ma).state)) {
+                    root["current_ma"] = id(raw_current_ma).state;
+                    float cap = id(raw_capacity_mah).state;
+                    float eng = id(raw_energy_mwh).state;
+                    root["capacity_mah"] = std::isnan(cap) ? 0.0f : cap;
+                    root["energy_mwh"]   = std::isnan(eng) ? 0.0f : eng;
+                  } else {
+                    root["current_ma"]   = nullptr;
+                    root["capacity_mah"] = nullptr;
+                    root["energy_mwh"]   = nullptr;
+                  }
+
+                  JsonObject dev = root["device"].to<JsonObject>();
+                  dev["mosfet_on"] = id(flashlight_power).state;
+                  size_t heap_total = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+                  size_t heap_free  = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+                  size_t heap_min   = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+                  dev["heap_total_kb"]    = (float) heap_total / 1024.0f;
+                  dev["heap_free_kb"]     = (float) heap_free / 1024.0f;
+                  dev["heap_min_free_kb"] = (float) heap_min / 1024.0f;
+                  dev["ram_used_pct"]     = (heap_total > 0 && heap_free <= heap_total)
+                                              ? (100.0f * (1.0f - ((float) heap_free / (float) heap_total)))
+                                              : 0.0f;
+                  if (id(sensor_esp_cpu_pct).has_state() && !std::isnan(id(sensor_esp_cpu_pct).state))
+                    dev["cpu_pct"] = id(sensor_esp_cpu_pct).state;
+                  if (id(sensor_esp_loop_ms).has_state() && !std::isnan(id(sensor_esp_loop_ms).state))
+                    dev["loop_time_ms"] = id(sensor_esp_loop_ms).state;
+                  if (id(sensor_esp_rssi).has_state() && !std::isnan(id(sensor_esp_rssi).state))
+                    dev["rssi_dbm"] = id(sensor_esp_rssi).state;
+                  if (id(sensor_esp_uptime_s).has_state() && !std::isnan(id(sensor_esp_uptime_s).state))
+                    dev["uptime_s"] = (int64_t) id(sensor_esp_uptime_s).state;
+                on_response:
+                  then:
+                    - lambda: |-
+                        id(reset_accumulators_flag) = false;
+                        id(turn_off_mosfet_flag) = false;
+                        id(consecutive_http_errors) = 0;
+                        if (response->status_code == 201) {
+                          id(cooldown_ticks) = 0;
+                          json::parse_json(body, [&](JsonObject root) -> bool {
+                            int resp_run_id = root["run_id"] | 0;
+                            int resp_started = root["run_started_at"] | 0;
+                            if (resp_run_id > 0) {
+                              bool switched = (id(active_run_id) != 0) &&
+                                              (resp_run_id != id(active_run_id) ||
+                                               resp_started != id(active_run_started_at));
+                              id(active_run_id) = resp_run_id;
+                              id(active_run_started_at) = resp_started;
+                              if (switched) {
+                                ESP_LOGI("backend", "Switched to Run #%d — resetting mAh/mWh accumulators", id(active_run_id));
+                                id(reset_accumulators_flag) = true;
+                              }
+                            }
+                            return true;
+                          });
+                          char buf[48];
+                          snprintf(buf, sizeof(buf), "Logging (Run #%d)", id(active_run_id));
+                          id(backend_status).publish_state(buf);
+                        } else if (response->status_code == 409) {
+                          if (id(active_run_id) != 0) id(turn_off_mosfet_flag) = true;
+                          if (id(active_run_id) != 0 || id(raw_capacity_mah).state > 0.0f)
+                            id(reset_accumulators_flag) = true;
+                          id(active_run_id) = 0;
+                          id(active_run_started_at) = 0;
+                          id(cooldown_ticks) = 0;
+                          id(backend_status).publish_state("Idle (409: No active run)");
+                        } else {
+                          id(cooldown_ticks) = 2;
+                          char buf[48];
+                          snprintf(buf, sizeof(buf), "HTTP Error (%d)", response->status_code);
+                          id(backend_status).publish_state(buf);
+                        }
+                    - if:
+                        condition:
+                          lambda: 'return id(turn_off_mosfet_flag);'
+                        then:
+                          - switch.turn_off: flashlight_power
+                    - if:
+                        condition:
+                          lambda: 'return id(reset_accumulators_flag);'
+                        then:
+                          - sensor.integration.reset: raw_capacity_mah
+                          - sensor.integration.reset: raw_energy_mwh
+                on_error:
+                  then:
+                    - lambda: |-
+                        id(consecutive_http_errors) += 1;
+                        if (id(consecutive_http_errors) >= 3) {
+                          id(cooldown_ticks) = 2;
+                          id(backend_status).publish_state("Backend Offline (retrying in 6s)");
+                        }

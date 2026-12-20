@@ -5,8 +5,13 @@ Concise project instructions for coding agents working in this repository.
 ## 1. Repository Layout
 
 - `firmware/` — **ESPHome (`esp-idf`)** configuration for a **DOIT ESP32 DevKit V1 (`ESP32-WROOM-32`)**.
-  - `esphome.yaml.example` — Git-tracked template containing full sensor, coulomb/energy integration, local LVP cutoff, MOSFET switch, ESP32 self-diagnostics, and HTTP telemetry config with placeholder IPs/credentials.
-  - `esphome.yaml` — Gitignored local config with real LAN IPs, OTA password, and API key (pasted into an external ESPHome Docker dashboard for wireless OTA compilation & flashing).
+  - `packages/` — Modular, Git-tracked ESPHome packages pulled automatically via `packages:` from GitHub `main`:
+    - `hardware.yaml` — ESP-IDF FreeRTOS config, Web Server v3 (port 80), SNTP, I2C/1-Wire buses, `GPIO2` status LED, and `GPIO25` MOSFET switch.
+    - `sensors.yaml` — `INA226` (100 ms internal integration, 2 s UI throttle), `mAh`/`mWh` integrators, `BH1750`, `GPIO34` `10k NTC`, and `GPIO4` `DS18B20`.
+    - `diagnostics.yaml` — ESP32 dual-core CPU %, RAM %, Free Heap, Loop Time, Wi-Fi RSSI, and Uptime.
+    - `backend_sync.yaml` — Local `2.90 V` LVP cutoff, 10 s LED health heartbeat, and 2 s `POST /api/readings` sync.
+  - `esphome.yaml.example` — Short (~45-line) Git-tracked loader template with placeholder LAN IPs/credentials that pulls `firmware/packages/*.yaml`.
+  - `esphome.yaml` — Gitignored local ~45-line loader config pasted once into the external ESPHome Docker dashboard.
 - `backend/` — Single-file Go HTTP server (`main.go`) using pure-Go SQLite (`modernc.org/sqlite`, no CGO) + `main_test.go` unit tests.
   - `static/` — Zero-build vanilla HTML/CSS/JS + Chart.js dashboard (`index.html`, `css/style.css`, `js/app.js`, `js/chart.js`) with live SSE updates, ESP32 self-diagnostics panel, MOSFET load toggle, and Run Start/Stop/Delete controls.
   - `scripts/sim_esp32/` — Standalone Go CLI simulator for streaming synthetic ESP32 telemetry during UI/backend testing.
@@ -21,7 +26,7 @@ Concise project instructions for coding agents working in this repository.
   ```
   Listens on `http://0.0.0.0:8080`. Run tests via `go test ./...` inside `backend/`.
 - **ESP32 firmware (ESPHome):**
-  - Edit `firmware/esphome.yaml` (and keep `firmware/esphome.yaml.example` in sync without real secrets/IPs), then compile and flash wirelessly via the external ESPHome Docker dashboard OTA.
+  - Edit modular YAML files under `firmware/packages/*.yaml`, push to GitHub `main`, and click **Install (OTA)** in the external ESPHome Docker dashboard (the short `esphome.yaml` pulls `firmware/packages/*.yaml` automatically with `refresh: 30s`).
 
 ## 3. ESP32-WROOM-32 (DOIT DevKit V1) Hardware & Firmware Rules
 

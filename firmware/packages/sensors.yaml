@@ -1,0 +1,173 @@
+# Bench Sensors & Coulomb/Energy Integration Package
+# Loaded via ESPHome `packages:` from firmware/esphome.yaml
+
+substitutions:
+  shunt_ohm: "0.100 ohm"
+  max_current_a: "0.82A"
+  ntc_divider_ohm: "10.0kOhm"
+
+button:
+  - platform: template
+    name: "Reset mAh / mWh Accumulators"
+    id: btn_reset_accumulators
+    on_press:
+      - sensor.integration.reset: raw_capacity_mah
+      - sensor.integration.reset: raw_energy_mwh
+      - logger.log: "[Bench] Manually reset mAh and mWh accumulators."
+
+sensor:
+  # 1. INA226 (0x40, stock R100 = 0.100 ohm shunt -> ~0.819 A max)
+  # Sampled at 100 ms internally for accurate mAh/mWh integration; throttled to 2s for Web UI
+  - platform: ina226
+    i2c_id: bus_a
+    address: 0x40
+    shunt_resistance: ${shunt_ohm}
+    max_current: ${max_current_a}
+    adc_time: 1100us
+    adc_averaging: 4
+    update_interval: 100ms
+    bus_voltage:
+      id: ina_bus_v_fast
+      internal: true
+    current:
+      id: ina_current_a
+      internal: true
+      on_value:
+        then:
+          - lambda: |-
+              if (!std::isnan(x)) {
+                float ma = x * 1000.0f;
+                id(raw_current_ma).publish_state(ma);
+                id(gated_current_ma).publish_state(ma > 0.05f ? ma : 0.0f);
+                float v = id(ina_bus_v_fast).state;
+                id(gated_power_mw).publish_state((!std::isnan(v) && ma > 0.05f) ? (v * ma) : 0.0f);
+              }
+    power:
+      name: "Battery Power"
+      id: sensor_power_w
+      accuracy_decimals: 3
+      filters:
+        - throttle: 2s
+
+  - platform: copy
+    source_id: ina_bus_v_fast
+    name: "Battery Voltage"
+    id: sensor_voltage_v
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+    filters:
+      - throttle: 2s
+
+  - platform: template
+    id: raw_current_ma
+    internal: true
+    update_interval: never
+
+  - platform: copy
+    source_id: raw_current_ma
+    name: "Battery Current"
+    id: sensor_current_ma
+    unit_of_measurement: "mA"
+    accuracy_decimals: 2
+    filters:
+      - throttle: 2s
+
+  - platform: template
+    id: gated_current_ma
+    internal: true
+    update_interval: never
+
+  - platform: template
+    id: gated_power_mw
+    internal: true
+    update_interval: never
+
+  # Trapezoidal Capacity (mAh) & Energy (mWh) integrators
+  - platform: integration
+    id: raw_capacity_mah
+    internal: true
+    sensor: gated_current_ma
+    time_unit: h
+    integration_method: trapezoid
+    restore: false
+
+  - platform: copy
+    source_id: raw_capacity_mah
+    name: "Accumulated Capacity"
+    id: sensor_capacity_mah
+    unit_of_measurement: "mAh"
+    accuracy_decimals: 3
+    filters:
+      - throttle: 2s
+
+  - platform: integration
+    id: raw_energy_mwh
+    internal: true
+    sensor: gated_power_mw
+    time_unit: h
+    integration_method: trapezoid
+    restore: false
+
+  - platform: copy
+    source_id: raw_energy_mwh
+    name: "Accumulated Energy"
+    id: sensor_energy_mwh
+    unit_of_measurement: "mWh"
+    accuracy_decimals: 3
+    filters:
+      - throttle: 2s
+
+  # 2. BH1750 Light Sensor (0x23)
+  - platform: bh1750
+    i2c_id: bus_a
+    address: 0x23
+    name: "Relative Light Output"
+    id: sensor_lux
+    update_interval: 2s
+    accuracy_decimals: 1
+
+  # 3a. DIY 10k NTC Head Temperature Probe (GPIO34 on ADC1 — safe while Wi-Fi is active)
+  # Wiring: 3V3 --[10k fixed]--+-- GPIO34 --[10k NTC B=3950]-- GND (GPIO35 reserved for 2nd NTC)
+  - platform: adc
+    pin: GPIO34
+    id: ntc_head_adc_v
+    internal: true
+    attenuation: 12db
+    update_interval: 400ms
+    filters:
+      - sliding_window_moving_average:
+          window_size: 5
+          send_every: 5
+
+  - platform: resistance
+    id: ntc_head_ohm
+    internal: true
+    sensor: ntc_head_adc_v
+    configuration: DOWNSTREAM
+    resistor: ${ntc_divider_ohm}
+    reference_voltage: 3.3V
+
+  - platform: ntc
+    id: sensor_ntc_temp_c
+    sensor: ntc_head_ohm
+    name: "Head Temperature (NTC)"
+    accuracy_decimals: 2
+    calibration:
+      b_constant: 3950
+      reference_temperature: 25°C
+      reference_resistance: 10kOhm
+    filters:
+      - lambda: |-
+          float v = id(ntc_head_adc_v).state;
+          if (std::isnan(v) || v < 0.08f || v > 3.22f || x < -30.0f || x > 160.0f) {
+            return NAN;
+          }
+          return x;
+
+  # 3b. Optional DS18B20 Temperature Probe (GPIO4, fallback if NTC is not wired)
+  - platform: dallas_temp
+    one_wire_id: ow_bus
+    name: "Aux Temperature (DS18B20)"
+    id: sensor_ds18b20_temp_c
+    update_interval: 2s
+    accuracy_decimals: 2

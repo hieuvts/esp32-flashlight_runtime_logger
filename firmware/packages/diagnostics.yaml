@@ -1,0 +1,88 @@
+# ESP32 Self-Diagnostics Package (displayed on both http://<esp32-ip>/ and Go Web UI)
+# Loaded via ESPHome `packages:` from firmware/esphome.yaml
+
+sensor:
+  - platform: template
+    name: "ESP32 CPU Usage"
+    id: sensor_esp_cpu_pct
+    unit_of_measurement: "%"
+    accuracy_decimals: 1
+    entity_category: diagnostic
+    update_interval: 4s
+    lambda: |-
+      #if defined(configUSE_TRACE_FACILITY) && (configUSE_TRACE_FACILITY == 1) && defined(configGENERATE_RUN_TIME_STATS) && (configGENERATE_RUN_TIME_STATS == 1)
+      static uint64_t prev_idle_ticks = 0;
+      static uint64_t prev_total_ticks = 0;
+
+      UBaseType_t count = uxTaskGetNumberOfTasks();
+      std::vector<TaskStatus_t> tasks(count + 4);
+      uint32_t raw_total = 0;
+      UBaseType_t populated = uxTaskGetSystemState(tasks.data(), tasks.size(), &raw_total);
+      if (populated == 0) return NAN;
+
+      uint64_t idle_ticks = 0;
+      uint64_t total_ticks = 0;
+      for (UBaseType_t i = 0; i < populated; i++) {
+        uint32_t t = tasks[i].ulRunTimeCounter;
+        total_ticks += t;
+        if (strncmp(tasks[i].pcTaskName, "IDLE", 4) == 0) idle_ticks += t;
+      }
+
+      if (prev_total_ticks == 0 || total_ticks <= prev_total_ticks || idle_ticks < prev_idle_ticks) {
+        prev_total_ticks = total_ticks;
+        prev_idle_ticks = idle_ticks;
+        return 0.0f;
+      }
+
+      uint64_t d_total = total_ticks - prev_total_ticks;
+      uint64_t d_idle  = idle_ticks - prev_idle_ticks;
+      prev_total_ticks = total_ticks;
+      prev_idle_ticks  = idle_ticks;
+
+      if (d_idle >= d_total) return 0.0f;
+      float pct = 100.0f * (1.0f - ((float) d_idle / (float) d_total));
+      return (pct < 0.0f) ? 0.0f : ((pct > 100.0f) ? 100.0f : pct);
+      #else
+      return NAN;
+      #endif
+
+  - platform: template
+    name: "ESP32 RAM Usage"
+    id: sensor_esp_ram_pct
+    unit_of_measurement: "%"
+    accuracy_decimals: 1
+    entity_category: diagnostic
+    update_interval: 4s
+    lambda: |-
+      size_t total = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+      size_t free_b = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+      if (total == 0 || free_b > total) return NAN;
+      return 100.0f * (1.0f - ((float) free_b / (float) total));
+
+  - platform: template
+    name: "ESP32 Free Heap"
+    id: sensor_esp_heap_free_kb
+    unit_of_measurement: "KB"
+    accuracy_decimals: 1
+    entity_category: diagnostic
+    update_interval: 4s
+    lambda: |-
+      return (float) heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024.0f;
+
+  - platform: debug
+    loop_time:
+      name: "ESP32 Loop Time"
+      id: sensor_esp_loop_ms
+      entity_category: diagnostic
+
+  - platform: wifi_signal
+    name: "ESP32 Wi-Fi Signal"
+    id: sensor_esp_rssi
+    update_interval: 4s
+    entity_category: diagnostic
+
+  - platform: uptime
+    name: "ESP32 Uptime"
+    id: sensor_esp_uptime_s
+    update_interval: 4s
+    entity_category: diagnostic
